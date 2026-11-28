@@ -1,0 +1,510 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "307420355679497993"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "westeurope"
+    },
+    "hubPrefix": {
+      "type": "string",
+      "defaultValue": "10.0"
+    },
+    "spokeSubnets": {
+      "type": "array",
+      "defaultValue": [
+        {
+          "name": "snet-app",
+          "prefix": "10.1.1.0/24",
+          "withNsg": true
+        },
+        {
+          "name": "snet-pe",
+          "prefix": "10.1.2.0/24",
+          "withNsg": false
+        }
+      ],
+      "metadata": {
+        "description": "Spoke subnets"
+      }
+    },
+    "deployBastion": {
+      "type": "bool",
+      "defaultValue": true
+    },
+    "deployAks": {
+      "type": "bool",
+      "defaultValue": false
+    }
+  },
+  "variables": {
+    "hubName": "vnet-hub",
+    "firewallIp": "[format('{0}.1.4', parameters('hubPrefix'))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/virtualNetworks/virtualNetworkPeerings",
+      "apiVersion": "2023-11-01",
+      "name": "[format('{0}/{1}', 'vnet-spoke', 'spoke-to-hub')]",
+      "properties": {
+        "remoteVirtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))]"
+        },
+        "useRemoteGateways": true,
+        "allowForwardedTraffic": true
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2023-11-01",
+      "name": "nsg-app",
+      "location": "[parameters('location')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "allow-https-vnet",
+            "properties": {
+              "priority": 100,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "443",
+              "sourceAddressPrefix": "VirtualNetwork",
+              "destinationAddressPrefix": "*"
+            }
+          },
+          {
+            "name": "deny-admin-internet",
+            "properties": {
+              "priority": 200,
+              "direction": "Inbound",
+              "access": "Deny",
+              "protocol": "*",
+              "sourcePortRange": "*",
+              "destinationPortRanges": [
+                "22",
+                "3389"
+              ],
+              "sourceAddressPrefix": "Internet",
+              "destinationAddressPrefix": "*"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2023-11-01",
+      "name": "nsg-shared",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups/securityRules",
+      "apiVersion": "2023-11-01",
+      "name": "[format('{0}/{1}', 'nsg-shared', 'allow-ssh-spoke')]",
+      "properties": {
+        "priority": 110,
+        "direction": "Inbound",
+        "access": "Allow",
+        "protocol": "Tcp",
+        "sourcePortRange": "*",
+        "destinationPortRange": "22",
+        "sourceAddressPrefixes": [
+          "10.1.0.0/16"
+        ],
+        "destinationAddressPrefix": "*"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-shared')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/routeTables",
+      "apiVersion": "2023-11-01",
+      "name": "rt-spoke",
+      "location": "[parameters('location')]",
+      "properties": {
+        "disableBgpRoutePropagation": true,
+        "routes": [
+          {
+            "name": "default-to-fw",
+            "properties": {
+              "addressPrefix": "0.0.0.0/0",
+              "nextHopType": "VirtualAppliance",
+              "nextHopIpAddress": "[variables('firewallIp')]"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2023-11-01",
+      "name": "[variables('hubName')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "[format('{0}.0.0/16', parameters('hubPrefix'))]"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "AzureFirewallSubnet",
+            "properties": {
+              "addressPrefix": "[format('{0}.1.0/26', parameters('hubPrefix'))]"
+            }
+          },
+          {
+            "name": "AzureBastionSubnet",
+            "properties": {
+              "addressPrefix": "[format('{0}.2.0/26', parameters('hubPrefix'))]"
+            }
+          },
+          {
+            "name": "GatewaySubnet",
+            "properties": {
+              "addressPrefix": "[format('{0}.3.0/27', parameters('hubPrefix'))]"
+            }
+          },
+          {
+            "name": "snet-shared",
+            "properties": {
+              "addressPrefix": "[format('{0}.4.0/24', parameters('hubPrefix'))]",
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-shared')]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-shared')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2023-11-01",
+      "name": "vnet-spoke",
+      "location": "[parameters('location')]",
+      "properties": {
+        "copy": [
+          {
+            "name": "subnets",
+            "count": "[length(parameters('spokeSubnets'))]",
+            "input": {
+              "name": "[parameters('spokeSubnets')[copyIndex('subnets')].name]",
+              "properties": {
+                "addressPrefix": "[parameters('spokeSubnets')[copyIndex('subnets')].prefix]",
+                "networkSecurityGroup": "[if(parameters('spokeSubnets')[copyIndex('subnets')].withNsg, createObject('id', resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-app')), null())]",
+                "routeTable": "[if(parameters('spokeSubnets')[copyIndex('subnets')].withNsg, createObject('id', resourceId('Microsoft.Network/routeTables', 'rt-spoke')), null())]"
+              }
+            }
+          }
+        ],
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.1.0.0/16"
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-app')]",
+        "[resourceId('Microsoft.Network/routeTables', 'rt-spoke')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks/virtualNetworkPeerings",
+      "apiVersion": "2023-11-01",
+      "name": "[format('{0}/{1}', variables('hubName'), 'hub-to-spoke')]",
+      "properties": {
+        "remoteVirtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke')]"
+        },
+        "allowGatewayTransit": true,
+        "allowForwardedTraffic": true
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/firewallPolicies",
+      "apiVersion": "2023-11-01",
+      "name": "fwp-hub",
+      "location": "[parameters('location')]",
+      "properties": {
+        "threatIntelMode": "Deny"
+      }
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2023-11-01",
+      "name": "pip-fw",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "publicIPAllocationMethod": "Static"
+      }
+    },
+    {
+      "type": "Microsoft.Network/azureFirewalls",
+      "apiVersion": "2023-11-01",
+      "name": "fw-hub",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "name": "AZFW_VNet",
+          "tier": "Premium"
+        },
+        "firewallPolicy": {
+          "id": "[resourceId('Microsoft.Network/firewallPolicies', 'fwp-hub')]"
+        },
+        "ipConfigurations": [
+          {
+            "name": "cfg",
+            "properties": {
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', variables('hubName')), '2023-11-01').subnets[0].id]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-fw')]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-fw')]",
+        "[resourceId('Microsoft.Network/firewallPolicies', 'fwp-hub')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))]"
+      ]
+    },
+    {
+      "condition": "[parameters('deployBastion')]",
+      "type": "Microsoft.Network/bastionHosts",
+      "apiVersion": "2023-11-01",
+      "name": "bas-hub",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "cfg",
+            "properties": {
+              "subnet": {
+                "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('hubName'), 'AzureBastionSubnet')]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-fw')]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-fw')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))]"
+      ]
+    },
+    {
+      "condition": "[parameters('deployAks')]",
+      "type": "Microsoft.ContainerService/managedClusters",
+      "apiVersion": "2024-02-01",
+      "name": "aks-never",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworkGateways",
+      "apiVersion": "2023-11-01",
+      "name": "vgw-hub",
+      "location": "[parameters('location')]",
+      "properties": {
+        "gatewayType": "Vpn",
+        "vpnType": "RouteBased",
+        "sku": {
+          "name": "VpnGw2AZ",
+          "tier": "VpnGw2AZ"
+        },
+        "enableBgp": true,
+        "bgpSettings": {
+          "asn": 65010
+        },
+        "ipConfigurations": [
+          {
+            "name": "cfg",
+            "properties": {
+              "subnet": {
+                "id": "[format('{0}/subnets/GatewaySubnet', resourceId('Microsoft.Network/virtualNetworks', variables('hubName')))]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-fw')]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-fw')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2023-11-01",
+      "name": "nic-app",
+      "location": "[parameters('location')]",
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": {
+              "privateIPAllocationMethod": "Static",
+              "privateIPAddress": "10.1.1.10",
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke'), '2023-11-01').subnets[0].id]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2023-11-01",
+      "name": "nic-shared",
+      "location": "[parameters('location')]",
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": {
+              "privateIPAllocationMethod": "Dynamic",
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', variables('hubName')), '2023-11-01').subnets[3].id]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))]"
+      ]
+    },
+    {
+      "copy": {
+        "name": "vms",
+        "count": "[length(createArray(createObject('name', 'vm-app', 'nic', resourceId('Microsoft.Network/networkInterfaces', 'nic-app')), createObject('name', 'vm-shared', 'nic', resourceId('Microsoft.Network/networkInterfaces', 'nic-shared'))))]"
+      },
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2024-03-01",
+      "name": "[createArray(createObject('name', 'vm-app', 'nic', resourceId('Microsoft.Network/networkInterfaces', 'nic-app')), createObject('name', 'vm-shared', 'nic', resourceId('Microsoft.Network/networkInterfaces', 'nic-shared')))[copyIndex()].name]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[createArray(createObject('name', 'vm-app', 'nic', resourceId('Microsoft.Network/networkInterfaces', 'nic-app')), createObject('name', 'vm-shared', 'nic', resourceId('Microsoft.Network/networkInterfaces', 'nic-shared')))[copyIndex()].nic]"
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', 'nic-app')]",
+        "[resourceId('Microsoft.Network/networkInterfaces', 'nic-shared')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-01-01",
+      "name": "stpocketdata",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "kind": "StorageV2",
+      "properties": {
+        "publicNetworkAccess": "Disabled"
+      }
+    },
+    {
+      "type": "Microsoft.Network/privateDnsZones",
+      "apiVersion": "2020-06-01",
+      "name": "privatelink.blob.core.windows.net",
+      "location": "global"
+    },
+    {
+      "copy": {
+        "name": "zoneLinks",
+        "count": "[length(createArray(createObject('name', variables('hubName'), 'id', resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))), createObject('name', 'vnet-spoke', 'id', resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke'))))]"
+      },
+      "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+      "apiVersion": "2020-06-01",
+      "name": "[format('{0}/{1}', 'privatelink.blob.core.windows.net', format('link-{0}', createArray(createObject('name', variables('hubName'), 'id', resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))), createObject('name', 'vnet-spoke', 'id', resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke')))[copyIndex()].name))]",
+      "location": "global",
+      "properties": {
+        "virtualNetwork": {
+          "id": "[createArray(createObject('name', variables('hubName'), 'id', resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))), createObject('name', 'vnet-spoke', 'id', resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke')))[copyIndex()].id]"
+        },
+        "registrationEnabled": false
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', variables('hubName'))]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke')]",
+        "[resourceId('Microsoft.Network/privateDnsZones', 'privatelink.blob.core.windows.net')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateEndpoints",
+      "apiVersion": "2023-11-01",
+      "name": "pe-st",
+      "location": "[parameters('location')]",
+      "properties": {
+        "subnet": {
+          "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke'), '2023-11-01').subnets[1].id]"
+        },
+        "privateLinkServiceConnections": [
+          {
+            "name": "blob",
+            "properties": {
+              "privateLinkServiceId": "[resourceId('Microsoft.Storage/storageAccounts', 'stpocketdata')]",
+              "groupIds": [
+                "blob"
+              ]
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke')]",
+        "[resourceId('Microsoft.Storage/storageAccounts', 'stpocketdata')]"
+      ]
+    }
+  ],
+  "outputs": {
+    "firewallIp": {
+      "type": "string",
+      "value": "[variables('firewallIp')]"
+    }
+  }
+}

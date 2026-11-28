@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pocket Cloud</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <h1>Pocket Cloud</h1>
+  <label for="lab">Lab</label>
+  <select id="lab"></select>
+  <button type="button" id="load">Load</button>
+  <button type="button" id="new">New</button>
+  <button type="button" id="save">Save</button>
+  <button type="button" id="open">Open</button>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+  <button type="button" id="importIac" title="Import Terraform, Bicep or ARM files as canvas items">Import IaC</button>
+  <input type="file" id="iacfile" accept=".tf,.bicep,.json" multiple hidden>
+  <span id="msg" role="status" aria-live="polite"></span>
+</header>
+
+<nav id="palette" aria-label="Palette"></nav>
+
+<main id="canvasWrap">
+  <svg id="svg" xmlns="http://www.w3.org/2000/svg" width="1400" height="900" role="group" aria-label="Network canvas">
+    <g id="content"></g>
+    <circle id="dot" r="9" visibility="hidden" pointer-events="none"></circle>
+  </svg>
+</main>
+
+<aside id="right">
+  <div id="tabs" role="tablist">
+    <button type="button" role="tab" id="tab-inspector" data-tab="inspector">Inspector</button>
+    <button type="button" role="tab" id="tab-policies" data-tab="policies">Policies</button>
+    <button type="button" role="tab" id="tab-advisor" data-tab="advisor">Advisor</button>
+    <button type="button" role="tab" id="tab-iac" data-tab="iac">IaC</button>
+  </div>
+  <div id="p-inspector" class="panel" role="tabpanel"></div>
+  <div id="p-policies" class="panel" role="tabpanel" hidden></div>
+  <div id="p-advisor" class="panel" role="tabpanel" hidden></div>
+  <div id="p-iac" class="panel" role="tabpanel" hidden></div>
+</aside>
+
+<section id="traffic" aria-label="Traffic">
+  <form id="tform">
+    <h2>Traffic</h2>
+    <label>Source <select id="t-src"></select></label>
+    <label>Destination <input id="t-dst" list="t-dl" autocomplete="off"></label>
+    <datalist id="t-dl"></datalist>
+    <label>Protocol <select id="t-proto"><option>TCP</option><option>UDP</option><option>ICMP</option></select></label>
+    <label>Port <input id="t-port" type="number" min="0" max="65535" value="443"></label>
+    <label>Host header <input id="t-host" autocomplete="off"></label>
+    <label>Path <input id="t-path" autocomplete="off"></label>
+    <label>Payload
+      <select id="t-pay">
+        <option>normal</option><option>sqli</option><option>xss</option><option>falsePositive</option><option>ddos</option><option>exploit</option>
+      </select>
+    </label>
+    <label class="chk"><input type="checkbox" id="t-bas"> via Bastion</label>
+    <button type="submit" id="trace">Trace</button>
+  </form>
+  <div id="t-res" aria-live="polite"><p class="hint">Run a trace to see the hops.</p></div>
+  <div id="t-side">
+    <p id="labdesc" class="hint"></p>
+    <div id="flows"></div>
+    <h3>Flow log</h3>
+    <ul id="log"></ul>
+  </div>
+</section>
+
+<script src="engine.js"></script>
+<script src="scenarios.js"></script>
+<script src="iac.js"></script>
+<script src="importer.js"></script>
+<script src="ui.js"></script>
+</body>
+</html>
