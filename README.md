@@ -12,7 +12,7 @@ Pocket Cloud is a browser tool to build, test and describe cloud networks. It jo
 The tool does these jobs:
 
 - Draw VNets, AWS VPCs, subnets, policies and services on a canvas. Trace packets and read the Advisor.
-- Create a resource from a goose-style form. The tool adds it to the canvas and shows its Terraform, Bicep and ARM code.
+- Create a resource from a goose-style form. The tool adds it to the canvas and shows its Terraform, Bicep and ARM code. The form has 25 resources: the 15 goose resources, and 10 network resources such as subnets, firewalls, gateways and load balancers.
 - Import Terraform (`.tf`), Bicep (`.bicep`) or ARM (`.json`) files. The tool adds their networks and resources to the canvas.
 - Load seven preset labs with expected test results.
 
@@ -30,6 +30,7 @@ The tool is a simulation. It does not connect to Azure or AWS, and it does not d
 | `iac.js` | Resource catalog, form validation, Terraform, Bicep and ARM writers. A port of `goose_iac_portal/iac.py`. | None |
 | `importer.js` | Reads Terraform, Bicep and ARM files and makes canvas items | None |
 | `test/*.test.js` | Unit tests for the engine, labs, code writers and importer | Reads files in `test/` |
+| `tools/check-real-tools.js` | Builds each builder resource and variant with the real tools: `az bicep build`, `az bicep decompile` and, when it is installed, `terraform validate` | Writes to a temporary folder. Starts `az` and `terraform`. |
 | `test/golden_iac.json.gz` | Output of the Python original for 2449 inputs. `test/iac.test.js` compares the port with it. | None |
 | `test/fixtures/` | Two Azure networks (hub-spoke and services) as Terraform, Bicep and ARM, and one AWS network as Terraform. Each ARM file is its Bicep file compiled by `az bicep build`. | None |
 
@@ -106,6 +107,8 @@ If your browser blocks scripts on `file://` pages, use a local server:
 8. Select a code tab. Click **Copy** or **Save…**.
 
 NOTE: A Linux VM goes into a subnet that is on the canvas already. Create the VNet first, or type the names of a VNet and subnet that are on the canvas.
+
+NOTE: The subnet, peering, firewall, Bastion, VPN gateway, load balancer, Application Gateway and private endpoint forms use a VNet that exists already. The form suggests the names of the VNets, subnets, NSGs, route tables, NAT gateways and PaaS services on the canvas. The firewall, Bastion and VPN gateway need subnets with the exact names `AzureFirewallSubnet`, `AzureBastionSubnet` and `GatewaySubnet`. Make them with the **Subnet** form first.
 
 NOTE: The Resource Group, Public IP Address, Log Analytics, Sentinel and alert resources give code only. They have no canvas item.
 
@@ -190,6 +193,11 @@ NOTE: Azure runs firewall rule collection groups by group priority, then collect
 
 `iac.js` is a line-by-line port of `iac.py` from the Goose IaC Portal. Each resource has one `arm()` function, and the ARM and Bicep writers both use it. Thus ARM and Bicep always describe the same resources. Each resource also has a `tf()` function for Terraform. Small helpers copy Python behaviour, for example `repr()`, `json.dumps()`, `ipaddress` error text and `uuid5()`. Thus the error messages and the Sentinel rule IDs are the same as in the original.
 
+The 10 networking resources are Pocket Cloud additions. They use the same writers and the same field rules. Two small changes in the writers support them:
+
+- A subnet or a peering in a VNet that is already in Azure has no `dependsOn` for the VNet. The VNet is not in the template.
+- A private DNS zone name can be an expression, for example `privatelink.blob.${environment().suffixes.storage}`. Then the Bicep linter does not report a hard-coded cloud host name. The importer reads `environment()` as the public Azure cloud.
+
 ## 8. Test
 
 1. Do this command in the repository folder: `node --test`
@@ -201,11 +209,26 @@ The suite has these parts:
 |---|---|
 | `engine`, `aws`, `aws2`, `review`, `scenarios` | The packet tracer rules and the labs, as in the AZ-700 Packet Tracer |
 | `iac.test.js` | The port gives the same code and errors as the Python original for 2449 inputs |
+| `iac-network-edge.test.js` | Field limits, the structure of the generated code (each `dependsOn` and symbol exists), free text that stays literal, and the VPN key that stays a parameter |
+| `iac-network.test.js` | Field rules of the networking resources. A hub network built form by form: at each step Terraform, Bicep and ARM give the same items, and traces follow Azure rules. |
 | `importer-types.test.js` | Edge cases for each imported Azure and AWS resource type, and a check that no VPN shared key reaches the items |
 | `importer-edge.test.js` | Edge cases for each format, the item map and random damage to the fixtures |
 | `importer.test.js` | One network as Terraform, Bicep and compiled ARM gives the same items. Traces on the result follow Azure and AWS rules. Bad and hostile files give an error, not a crash. |
 
 The Python original was checked with `terraform validate`, `terraform fmt -check` (azurerm 4.81) and `az bicep build` (Bicep 0.49.2). The port gives the same bytes, so these results apply to it too.
+
+To check the builder output with the real tools, do this command: `node tools/check-real-tools.js`. The script runs `terraform` only when it is on the PATH.
+
+On 2026-11-28 the script checked 47 variants of all 25 resources, with these results:
+
+| Tool | Result |
+|---|---|
+| `az bicep build` (Bicep 0.49.2) | No errors and no linter warnings |
+| `az bicep decompile` on the ARM JSON | No errors. The Sentinel rule is not decompiled, because the decompiler cannot read its extension scope. |
+| `terraform init`, `validate` (Terraform 1.17.2, azurerm 4.81.0) | Valid |
+| `terraform fmt -check` | No changes |
+
+NOTE: The Terraform binary came from releases.hashicorp.com. Its SHA-256 matched `terraform_1.17.2_SHA256SUMS`, and the signature on that file was good (HashiCorp key C874 011F 0AB4 0511 0D02 1055 3436 5D94 72D7 468F).
 
 ## 9. Security notes
 

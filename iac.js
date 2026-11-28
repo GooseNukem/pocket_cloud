@@ -170,7 +170,9 @@
 
   // ---------------------------------------------------------------- ARM
   const armStr = s => "'" + s.replaceAll("'", "''") + "'";
-  const armId = ref => 'resourceId(' + [...(ref.rg ? [ref.rg] : []), ref.type, ...ref.name.split('/')].map(armStr).join(', ') + ')';
+  // A Ref name is text, or an Expr (Pocket Cloud: a private DNS zone named from environment()), written in the target language.
+  const armId = (ref, lang = 'arm') => 'resourceId(' + [...(ref.rg ? [ref.rg] : []), ref.type, ...(ref.name instanceof Expr ? [ref.name] : ref.name.split('/'))]
+    .map(p => (p instanceof Expr ? p[lang] : armStr(p))).join(', ') + ')';
   function toArm(v, deps, params) {
     if (v instanceof Ref) { if (!v.existing) deps.set(`[${armId(v)}]`, 1); return `[${armId(v)}]`; }
     if (v instanceof Param) { params.set(v.name, v); return `[parameters(${armStr(v.name)})]`; }
@@ -187,7 +189,10 @@
       r = { ...r }; delete r.sym;
       const deps = new Map(), parent = r.parent, scope = r.scope;
       delete r.parent; delete r.scope;
-      if (parent) { r.name = `${parent.name}/${r.name}`; deps.set(`[${armId(parent)}]`, 1); }
+      if (parent) {
+        r.name = parent.name instanceof Expr ? new Expr(`format('{0}/{1}', ${parent.name.arm}, ${armStr(r.name)})`, null) : `${parent.name}/${r.name}`;
+        if (!parent.existing) deps.set(`[${armId(parent)}]`, 1); // a parent outside the template (an existing VNet) is not a dependency
+      }
       let body = toArm(r, deps, params);
       if (scope) {
         body = new Map([['scope', `${scope.type}/${scope.name}`], ...body]);
@@ -211,7 +216,7 @@
   const bicepStr = s => "'" + s.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n').replaceAll('${', () => '\\${') + "'";
   function bic(v, ind, params, key = null) {
     const pad = '  '.repeat(ind);
-    if (v instanceof Ref) { if (key === 'parent' || key === 'scope') return v.sym; return v.existing ? armId(v) : `${v.sym}.id`; }
+    if (v instanceof Ref) { if (key === 'parent' || key === 'scope') return v.sym; return v.existing ? armId(v, 'bicep') : `${v.sym}.id`; }
     if (v instanceof Multiline && !v.s.includes("'''")) return "'''\n" + v.s + "'''"; // no escapes and no ${} inside ''' strings
     if (v instanceof Param) { params.set(v.name, v); return v.name; }
     if (v instanceof Expr) return v.bicep;
@@ -873,11 +878,393 @@ provider "azurerm" {
     criteria: new Block({ category: 'Administrative', operation_name: v.operation, resource_group: v.only_rg, status: v.succeeded ? 'Succeeded' : null }),
     action: v.action_group ? new Block({ action_group_id: tfId(AG_TYPE, v.rg, v.action_group) }) : null, tags: tagMap(v) })]];
 
+  // ---------------------------------------------------------------- 16-25. Networking (Pocket Cloud additions, not in goose iac.py)
+  // These build the items that the packet tracer simulates. Child resources of a VNet use an existing VNet by name.
+  const VNET_PAT = String.raw`[A-Za-z0-9][A-Za-z0-9_.-]{0,62}[A-Za-z0-9_]`;
+  const VNET_FIELD = Fd('vnet', 'Existing VNet name', 'text', 'vnet-goose-dev', [], { pattern: VNET_PAT, help: 'VNet in the same resource group' });
+  const SUBNET_FIELD = (def, help = NAME_80_HELP) => Fd('subnet', 'Existing subnet name', 'text', def, [], { pattern: NAME_80, help });
+  const VNET_TYPE = 'Microsoft.Network/virtualNetworks', SUBNET_TYPE = 'Microsoft.Network/virtualNetworks/subnets';
+  const vnetRef = (v, sym = 'vnet', name = v.vnet) => new Ref(sym, VNET_TYPE, name, true);
+  const subnetRef = (v, name) => new Ref('subnet', SUBNET_TYPE, `${v.vnet}/${name}`, true);
+  const existingVnet = (sym, name) => ({ sym, type: VNET_TYPE, apiVersion: NET_API, name, existing: true });
+  const tfSubnet = (v, name, label = 'this') => ['data', 'azurerm_subnet', label, { name, virtual_network_name: v.vnet, resource_group_name: v.rg }];
+  const tfVnet = (v, name, label = 'this') => ['data', 'azurerm_virtual_network', label, { name, resource_group_name: v.rg }];
+  const optName = (key, label) => Fd(key, label, 'text', '', [], { required: false, pattern: NAME_80, help: NAME_80_HELP });
+  const pipOf = (v, name, sym = 'pip') => { const r = base(v, sym, 'Microsoft.Network/publicIPAddresses', NET_API, name); r.sku = { name: 'Standard' }; r.properties = { publicIPAllocationMethod: 'Static' }; return r; };
+  const pipRef = (name, sym = 'pip') => new Ref(sym, 'Microsoft.Network/publicIPAddresses', name);
+  const tfPip = (v, name, label = 'this') => ['resource', 'azurerm_public_ip', label, tagsLast({ ...tfCommon(v, name), allocation_method: 'Static', sku: 'Standard' })];
+  const prefixCheck = s => { const e = cidrCheck(s); return e || (net4(s).len > 29 ? `${repr(s)}: Azure subnets must be /29 or larger` : null); };
+  const portField = (key, label, def) => Fd(key, label, 'int', def, [], { rng: [1, 65535] });
+  const addrCheck = s => (s === '*' || full('[0-9./]+', s) ? (s === '*' ? null : (s.includes('/') ? cidrCheck : ipCheck)(s)) : `${repr(s)} must be *, an IP address or a CIDR`);
+  const portsCheck = s => {
+    const ps = (s.match(/[0-9]+/g) || []).map(Number);
+    return full(String.raw`\*|[0-9]{1,5}(-[0-9]{1,5})?`, s) && !ps.some(p => p > 65535) && !(ps.length === 2 && ps[1] < ps[0]) ? null : `${repr(s)} must be *, a port (443) or a low-high range (8000-8080)`;
+  };
+  const dupes = (lines, at, what) => dupNames(lines.map(l => strip(l.split(',')[at] ?? '').toLowerCase())).map(n => `${what} ${n} is used more than once`);
+
+  // 16. Subnet in an existing VNet
+  const SERVICE_ENDPOINTS = ['Microsoft.Storage', 'Microsoft.Sql', 'Microsoft.KeyVault', 'Microsoft.Web'];
+  const subnetFields = [
+    Fd('name', 'Subnet name', 'text', 'snet-app', [], { pattern: NAME_80, help: NAME_80_HELP + '. Some services need an exact name, such as AzureFirewallSubnet.' }),
+    Fd('rg', 'Resource group', 'text', 'rg-goose-dev', [], { pattern: RG_PAT, help: RG_HELP }),
+    VNET_FIELD,
+    Fd('prefix', 'Address prefix', 'text', '10.0.1.0/24', [], { check: prefixCheck, help: 'A CIDR inside the VNet address space, /29 or larger' }),
+    optName('nsg', 'Existing NSG name (optional)'),
+    optName('route_table', 'Existing route table name (optional)'),
+    optName('nat_gateway', 'Existing NAT gateway name (optional)'),
+    Fd('service_endpoints', 'Service endpoints', 'multi', [], SERVICE_ENDPOINTS, { required: false }),
+    Fd('private_subnet', 'Private subnet (no default outbound access)', 'bool', true, [], { help: 'On = VMs need a NAT gateway, a public IP or a firewall to reach the internet.' }),
+  ];
+  const subnetArm = v => [existingVnet('vnet', v.vnet), { sym: 'subnet', type: SUBNET_TYPE, apiVersion: NET_API, name: v.name, parent: vnetRef(v), properties: {
+    addressPrefix: v.prefix,
+    networkSecurityGroup: v.nsg ? { id: new Ref('nsg', 'Microsoft.Network/networkSecurityGroups', v.nsg, true) } : null,
+    routeTable: v.route_table ? { id: new Ref('rt', 'Microsoft.Network/routeTables', v.route_table, true) } : null,
+    natGateway: v.nat_gateway ? { id: new Ref('nat', 'Microsoft.Network/natGateways', v.nat_gateway, true) } : null,
+    serviceEndpoints: v.service_endpoints.length ? v.service_endpoints.map(service => ({ service })) : null,
+    defaultOutboundAccess: !v.private_subnet,
+  } }];
+  function subnetTf(v) {
+    const out = [['resource', 'azurerm_subnet', 'this', { name: v.name, resource_group_name: v.rg, virtual_network_name: v.vnet, address_prefixes: [v.prefix],
+      service_endpoints: v.service_endpoints.length ? v.service_endpoints : null, default_outbound_access_enabled: !v.private_subnet }]];
+    for (const [key, data, assoc, attr] of [['nsg', 'azurerm_network_security_group', 'azurerm_subnet_network_security_group_association', 'network_security_group_id'],
+      ['route_table', 'azurerm_route_table', 'azurerm_subnet_route_table_association', 'route_table_id'], ['nat_gateway', 'azurerm_nat_gateway', 'azurerm_subnet_nat_gateway_association', 'nat_gateway_id']]) {
+      if (!v[key]) continue;
+      out.push(['data', data, 'this', { name: v[key], resource_group_name: v.rg }], ['resource', assoc, 'this', { subnet_id: new Raw('azurerm_subnet.this.id'), [attr]: new Raw(`data.${data}.this.id`) }]);
+    }
+    return out;
+  }
+
+  // 17. Route table (UDRs)
+  const NEXT_HOPS = ['VirtualAppliance', 'VirtualNetworkGateway', 'VnetLocal', 'Internet', 'None'];
+  const ROUTE_HELP = 'name,prefix,next hop type[,next hop IP]';
+  function routeCheck(line) {
+    const p = line.split(',').map(strip);
+    if (p.length < 3 || p.length > 4) return `${repr(line)} needs 3 or 4 comma-separated values: ${ROUTE_HELP}`;
+    const [name, prefix, hop, ip] = p;
+    if (!full(NAME_80, name)) return `route name ${repr(name)}: ${NAME_80_HELP}`;
+    const e = cidrCheck(prefix);
+    if (e) return `route ${name}: ${e}`;
+    if (!NEXT_HOPS.includes(hop)) return `route ${name}: next hop type must be one of ${NEXT_HOPS.join(', ')}`;
+    if (hop === 'VirtualAppliance') return ip ? (ipCheck(ip) ? `route ${name}: ${ipCheck(ip)}` : null) : `route ${name}: VirtualAppliance needs a next hop IP`;
+    return ip ? `route ${name}: only VirtualAppliance takes a next hop IP` : null;
+  }
+  const routes = v => v.routes.map(l => l.split(',').map(strip));
+  const rtFields = [...common('Route table name', 'rt-goose-dev', NAME_80, NAME_80_HELP),
+    Fd('propagate', 'Propagate gateway (BGP) routes', 'bool', true, [], { help: 'Off = routes from a VPN or ExpressRoute gateway are not used in the subnets.' }),
+    Fd('routes', `Routes (${ROUTE_HELP})`, 'lines', 'to-firewall,0.0.0.0/0,VirtualAppliance,10.0.1.4', [], { required: false, check: routeCheck }),
+    TAGS];
+  const rtCheck = v => [...dupes(v.routes, 0, 'Route name'), ...dupes(v.routes, 1, 'Prefix')];
+  function rtArm(v) {
+    const r = base(v, 'rt', 'Microsoft.Network/routeTables', NET_API);
+    r.properties = { disableBgpRoutePropagation: !v.propagate, routes: routes(v).map(([name, prefix, hop, ip]) => ({ name, properties: { addressPrefix: prefix, nextHopType: hop, nextHopIpAddress: ip || null } })) };
+    return [r];
+  }
+  const rtTf = v => [['resource', 'azurerm_route_table', 'this', tagsLast({ ...tfCommon(v), bgp_route_propagation_enabled: v.propagate,
+    route: routes(v).length ? routes(v).map(([name, prefix, hop, ip]) => new Block({ name, address_prefix: prefix, next_hop_type: hop, next_hop_in_ip_address: ip || null })) : null })]];
+
+  // 18. NAT gateway
+  const natFields = [...common('NAT gateway name', 'ng-goose-dev', NAME_80, NAME_80_HELP),
+    Fd('idle', 'Idle timeout (minutes)', 'int', 4, [], { rng: [4, 120] }),
+    TAGS];
+  function natArm(v) {
+    const r = base(v, 'nat', 'Microsoft.Network/natGateways', NET_API);
+    r.sku = { name: 'Standard' };
+    r.properties = { idleTimeoutInMinutes: v.idle, publicIpAddresses: [{ id: pipRef(`${v.name}-pip`) }] };
+    return [pipOf(v, `${v.name}-pip`), r];
+  }
+  const natTf = v => [tfPip(v, `${v.name}-pip`),
+    ['resource', 'azurerm_nat_gateway', 'this', tagsLast({ ...tfCommon(v), sku_name: 'Standard', idle_timeout_in_minutes: v.idle })],
+    ['resource', 'azurerm_nat_gateway_public_ip_association', 'this', { nat_gateway_id: new Raw('azurerm_nat_gateway.this.id'), public_ip_address_id: new Raw('azurerm_public_ip.this.id') }]];
+
+  // 19. VNet peering (both VNets in the same resource group)
+  const peeringFields = [
+    Fd('rg', 'Resource group of both VNets', 'text', 'rg-goose-dev', [], { pattern: RG_PAT, help: RG_HELP }),
+    Fd('vnet', 'VNet A (hub side, existing)', 'text', 'vnet-hub', [], { pattern: VNET_PAT, help: '2-64 letters, numbers, _ . -' }),
+    Fd('remote_vnet', 'VNet B (spoke side, existing)', 'text', 'vnet-spoke', [], { pattern: VNET_PAT, help: '2-64 letters, numbers, _ . -' }),
+    Fd('both', 'Create both directions (A to B and B to A)', 'bool', true, [], { help: 'Traffic flows only when both directions exist.' }),
+    Fd('allow_gateway_transit', 'A: allow gateway transit', 'bool', false, [], { help: 'A shares its VPN or ExpressRoute gateway with B.' }),
+    Fd('use_remote_gateways', "B: use A's gateway (remote gateways)", 'bool', false),
+    Fd('allow_forwarded', 'Allow forwarded traffic (from an NVA or firewall)', 'bool', true),
+  ];
+  function peeringCheck(v) {
+    const e = [];
+    if (v.vnet.toLowerCase() === v.remote_vnet.toLowerCase()) e.push('VNet B must be a different VNet');
+    if (v.use_remote_gateways && !v.allow_gateway_transit) e.push("B can use A's gateway only when A allows gateway transit");
+    if (v.use_remote_gateways && !v.both) e.push("B: use A's gateway is set on the B to A peering, so create both directions");
+    return e;
+  }
+  function peeringArm(v) {
+    const a = vnetRef(v, 'vnetA', v.vnet), b = vnetRef(v, 'vnetB', v.remote_vnet);
+    const peer = (sym, parent, name, remote, transit, remoteGw) => ({ sym, type: `${VNET_TYPE}/virtualNetworkPeerings`, apiVersion: NET_API, name, parent, properties: {
+      remoteVirtualNetwork: { id: remote }, allowVirtualNetworkAccess: true, allowForwardedTraffic: v.allow_forwarded, allowGatewayTransit: transit, useRemoteGateways: remoteGw } });
+    const out = [existingVnet('vnetA', v.vnet), peer('aToB', a, `${v.vnet}-to-${v.remote_vnet}`, new Ref('vnetB', VNET_TYPE, v.remote_vnet, true), v.allow_gateway_transit, false)];
+    if (v.both) out.splice(1, 0, existingVnet('vnetB', v.remote_vnet)), out.push(peer('bToA', b, `${v.remote_vnet}-to-${v.vnet}`, new Ref('vnetA', VNET_TYPE, v.vnet, true), false, v.use_remote_gateways));
+    return out;
+  }
+  function peeringTf(v) {
+    const peer = (label, from, to, transit, remoteGw) => ['resource', 'azurerm_virtual_network_peering', label, { name: `${from}-to-${to}`, resource_group_name: v.rg,
+      virtual_network_name: from, remote_virtual_network_id: new Raw(`data.azurerm_virtual_network.${from === v.vnet ? 'b' : 'a'}.id`), allow_virtual_network_access: true,
+      allow_forwarded_traffic: v.allow_forwarded, allow_gateway_transit: transit, use_remote_gateways: remoteGw }];
+    return [...(v.both ? [tfVnet(v, v.vnet, 'a')] : []), tfVnet(v, v.remote_vnet, 'b'), peer('a_to_b', v.vnet, v.remote_vnet, v.allow_gateway_transit, false),
+      ...(v.both ? [peer('b_to_a', v.remote_vnet, v.vnet, false, v.use_remote_gateways)] : [])];
+  }
+
+  // 20. Azure Firewall with a firewall policy
+  const FW_RULE_HELP = 'name,protocol,source,destination,ports';
+  function fwRuleCheck(line) {
+    const p = line.split(',').map(strip);
+    if (p.length !== 5) return `${repr(line)} needs 5 comma-separated values: ${FW_RULE_HELP}`;
+    const [name, proto, src, dst, ports] = p;
+    if (!full(NAME_80, name)) return `rule name ${repr(name)}: ${NAME_80_HELP}`;
+    if (!['TCP', 'UDP', 'ICMP', 'Any'].includes(proto)) return `rule ${name}: protocol must be TCP, UDP, ICMP or Any`;
+    for (const x of [src, dst]) { const e = addrCheck(x); if (e) return `rule ${name}: ${e}`; }
+    const e = portsCheck(ports);
+    return e ? `rule ${name}: ${e}` : null;
+  }
+  const fwRules = v => v.rules.map(l => l.split(',').map(strip));
+  const fwFields = [...common('Firewall name', 'afw-goose-dev', NAME_80, NAME_80_HELP),
+    VNET_FIELD,
+    Fd('tier', 'Tier', 'choice', 'Standard', ['Standard', 'Premium'], { help: 'Premium adds IDPS and TLS inspection. The VNet needs a subnet named AzureFirewallSubnet (/26).' }),
+    Fd('threat_intel', 'Threat intelligence mode', 'choice', 'Alert', ['Alert', 'Deny', 'Off']),
+    Fd('rules', `Allow network rules (${FW_RULE_HELP})`, 'lines', 'allow-dns,UDP,10.0.0.0/16,168.63.129.16,53', [], { required: false, check: fwRuleCheck, help: 'The firewall denies everything that no rule allows.' }),
+    TAGS];
+  const fwCheck = v => dupes(v.rules, 0, 'Rule name');
+  function fwArm(v) {
+    const policy = new Ref('policy', 'Microsoft.Network/firewallPolicies', `${v.name}-policy`);
+    const pol = base(v, 'policy', policy.type, NET_API, policy.name);
+    pol.properties = { sku: { tier: v.tier }, threatIntelMode: v.threat_intel };
+    const out = [pipOf(v, `${v.name}-pip`), pol];
+    if (v.rules.length) out.push({ sym: 'rules', type: `${policy.type}/ruleCollectionGroups`, apiVersion: NET_API, name: 'network-rules', parent: policy, properties: { priority: 200, ruleCollections: [{
+      ruleCollectionType: 'FirewallPolicyFilterRuleCollection', name: 'allow-network', priority: 200, action: { type: 'Allow' },
+      rules: fwRules(v).map(([name, proto, src, dst, ports]) => ({ ruleType: 'NetworkRule', name, ipProtocols: [proto], sourceAddresses: [src], destinationAddresses: [dst], destinationPorts: [ports] })) }] } });
+    const fw = base(v, 'fw', 'Microsoft.Network/azureFirewalls', NET_API);
+    fw.properties = { sku: { name: 'AZFW_VNet', tier: v.tier }, firewallPolicy: { id: policy },
+      ipConfigurations: [{ name: 'ipconfig', properties: { subnet: { id: subnetRef(v, 'AzureFirewallSubnet') }, publicIPAddress: { id: pipRef(`${v.name}-pip`) } } }] };
+    out.push(fw);
+    return out;
+  }
+  function fwTf(v) {
+    const out = [tfSubnet(v, 'AzureFirewallSubnet'), tfPip(v, `${v.name}-pip`),
+      ['resource', 'azurerm_firewall_policy', 'this', tagsLast({ ...tfCommon(v, `${v.name}-policy`), sku: v.tier, threat_intelligence_mode: v.threat_intel })]];
+    if (v.rules.length) out.push(['resource', 'azurerm_firewall_policy_rule_collection_group', 'this', { name: 'network-rules', firewall_policy_id: new Raw('azurerm_firewall_policy.this.id'), priority: 200,
+      network_rule_collection: new Block({ name: 'allow-network', priority: 200, action: 'Allow', rule: fwRules(v).map(([name, proto, src, dst, ports]) => new Block({
+        name, protocols: [proto], source_addresses: [src], destination_addresses: [dst], destination_ports: [ports] })) }) }]);
+    out.push(['resource', 'azurerm_firewall', 'this', tagsLast({ ...tfCommon(v), sku_name: 'AZFW_VNet', sku_tier: v.tier, firewall_policy_id: new Raw('azurerm_firewall_policy.this.id'),
+      ip_configuration: new Block({ name: 'ipconfig', subnet_id: new Raw('data.azurerm_subnet.this.id'), public_ip_address_id: new Raw('azurerm_public_ip.this.id') }) })]);
+    return out;
+  }
+
+  // 21. Azure Bastion
+  const basFields = [...common('Bastion name', 'bas-goose-dev', NAME_80, NAME_80_HELP),
+    VNET_FIELD,
+    Fd('sku', 'SKU', 'choice', 'Standard', ['Basic', 'Standard', 'Premium'], { help: 'The VNet needs a subnet named AzureBastionSubnet (/26 or larger).' }),
+    TAGS];
+  function basArm(v) {
+    const r = base(v, 'bastion', 'Microsoft.Network/bastionHosts', NET_API);
+    r.sku = { name: v.sku };
+    r.properties = { ipConfigurations: [{ name: 'ipconfig', properties: { subnet: { id: subnetRef(v, 'AzureBastionSubnet') }, publicIPAddress: { id: pipRef(`${v.name}-pip`) } } }] };
+    return [pipOf(v, `${v.name}-pip`), r];
+  }
+  const basTf = v => [tfSubnet(v, 'AzureBastionSubnet'), tfPip(v, `${v.name}-pip`), ['resource', 'azurerm_bastion_host', 'this', tagsLast({ ...tfCommon(v), sku: v.sku,
+    ip_configuration: new Block({ name: 'ipconfig', subnet_id: new Raw('data.azurerm_subnet.this.id'), public_ip_address_id: new Raw('azurerm_public_ip.this.id') }) })]];
+
+  // 22. VPN gateway, optionally with a site-to-site connection to an on-premises site
+  const VPN_KEY = new Param('vpnSharedKey', 'Shared key (PSK) of the site-to-site connection', true);
+  const vpnFields = [...common('VPN gateway name', 'vgw-goose-dev', NAME_80, NAME_80_HELP),
+    VNET_FIELD,
+    Fd('sku', 'SKU', 'choice', 'VpnGw1AZ', ['VpnGw1AZ', 'VpnGw2AZ', 'VpnGw3AZ', 'VpnGw4AZ', 'VpnGw5AZ'], { help: 'The VNet needs a subnet named GatewaySubnet (/27 or larger).' }),
+    Fd('bgp', 'BGP', 'bool', false),
+    Fd('asn', 'BGP ASN (when BGP is on)', 'int', 65010, [], { rng: [64512, 65534], help: 'A private ASN. Azure reserves 65515-65520.' }),
+    optName('site', 'On-premises site name (optional: adds a local network gateway and a connection)'),
+    Fd('site_ip', 'On-premises VPN device public IP', 'text', '', [], { required: false, check: ipCheck }),
+    Fd('site_prefixes', 'On-premises address prefixes (one CIDR per line)', 'lines', '', [], { required: false, check: cidrCheck }),
+    TAGS];
+  const vpnCheck = v => [ // int fields run no per-field check, so the reserved range is a cross-field check
+    ...(v.bgp && v.asn >= 65515 && v.asn <= 65520 ? [`BGP ASN: ${v.asn} is reserved by Azure (65515-65520)`] : []),
+    ...(v.site && (!v.site_ip || !v.site_prefixes.length) ? ['On-premises site: give the VPN device IP and at least one prefix'] : [])];
+  function vpnArm(v) {
+    const gw = base(v, 'gw', 'Microsoft.Network/virtualNetworkGateways', NET_API);
+    gw.properties = { gatewayType: 'Vpn', vpnType: 'RouteBased', sku: { name: v.sku, tier: v.sku }, enableBgp: v.bgp, bgpSettings: v.bgp ? { asn: v.asn } : null,
+      ipConfigurations: [{ name: 'default', properties: { privateIPAllocationMethod: 'Dynamic', subnet: { id: subnetRef(v, 'GatewaySubnet') }, publicIPAddress: { id: pipRef(`${v.name}-pip`) } } }] };
+    const out = [pipOf(v, `${v.name}-pip`), gw];
+    if (v.site) {
+      const lng = base(v, 'site', 'Microsoft.Network/localNetworkGateways', NET_API, v.site);
+      lng.properties = { gatewayIpAddress: v.site_ip, localNetworkAddressSpace: { addressPrefixes: v.site_prefixes } };
+      const cn = base(v, 'connection', 'Microsoft.Network/connections', NET_API, `${v.name}-to-${v.site}`);
+      cn.properties = { connectionType: 'IPsec', virtualNetworkGateway1: { id: new Ref('gw', gw.type, v.name), properties: {} }, localNetworkGateway2: { id: new Ref('site', lng.type, v.site), properties: {} },
+        sharedKey: VPN_KEY, enableBgp: false };
+      out.push(lng, cn);
+    }
+    return out;
+  }
+  function vpnTf(v) {
+    const out = v.site ? [['variable', 'vpn_shared_key', null, { type: new Raw('string'), sensitive: true, description: VPN_KEY.description }]] : [];
+    out.push(tfSubnet(v, 'GatewaySubnet'), tfPip(v, `${v.name}-pip`), ['resource', 'azurerm_virtual_network_gateway', 'this', tagsLast({ ...tfCommon(v), type: 'Vpn', vpn_type: 'RouteBased', sku: v.sku,
+      bgp_enabled: v.bgp, bgp_settings: v.bgp ? new Block({ asn: v.asn }) : null,
+      ip_configuration: new Block({ name: 'default', subnet_id: new Raw('data.azurerm_subnet.this.id'), public_ip_address_id: new Raw('azurerm_public_ip.this.id'), private_ip_address_allocation: 'Dynamic' }) })]);
+    if (v.site) out.push(['resource', 'azurerm_local_network_gateway', 'this', tagsLast({ ...tfCommon(v, v.site), gateway_address: v.site_ip, address_space: v.site_prefixes })],
+      ['resource', 'azurerm_virtual_network_gateway_connection', 'this', tagsLast({ ...tfCommon(v, `${v.name}-to-${v.site}`), type: 'IPsec',
+        virtual_network_gateway_id: new Raw('azurerm_virtual_network_gateway.this.id'), local_network_gateway_id: new Raw('azurerm_local_network_gateway.this.id'), shared_key: new Raw('var.vpn_shared_key') })]);
+    return out;
+  }
+
+  // 23. Load balancer (Standard, IP-based backend pool)
+  const lbFields = [...common('Load balancer name', 'lb-goose-dev', NAME_80, NAME_80_HELP),
+    Fd('kind', 'Frontend', 'choice', 'Public', ['Public', 'Internal']),
+    VNET_FIELD,
+    SUBNET_FIELD('snet-app', 'Internal: the frontend subnet'),
+    Fd('private_ip', 'Internal: static frontend IP (blank = dynamic)', 'text', '', [], { required: false, check: ipCheck }),
+    Fd('backends', 'Backend VM IPs (one per line, in the VNet)', 'lines', '10.0.1.4', [], { required: false, check: ipCheck }),
+    Fd('protocol', 'Protocol', 'choice', 'Tcp', ['Tcp', 'Udp']),
+    portField('frontend_port', 'Frontend port', 80), portField('backend_port', 'Backend port', 80), portField('probe_port', 'Health probe port (TCP)', 80),
+    TAGS];
+  const lbCheck = v => (v.kind === 'Public' && v.private_ip ? ['Frontend IP: only an internal load balancer has a private frontend IP'] : []);
+  const lbChild = (v, kind, name) => new Ref(kind, `Microsoft.Network/loadBalancers/${kind}`, `${v.name}/${name}`, true); // own child, by ID
+  function lbArm(v) {
+    const internal = v.kind === 'Internal', r = base(v, 'lb', 'Microsoft.Network/loadBalancers', NET_API);
+    r.sku = { name: 'Standard' };
+    r.properties = {
+      frontendIPConfigurations: [{ name: 'frontend', properties: internal
+        ? { subnet: { id: subnetRef(v, v.subnet) }, privateIPAllocationMethod: v.private_ip ? 'Static' : 'Dynamic', privateIPAddress: v.private_ip }
+        : { publicIPAddress: { id: pipRef(`${v.name}-pip`) } } }],
+      backendAddressPools: [{ name: 'backend', properties: v.backends.length ? { loadBalancerBackendAddresses: v.backends.map((ip, i) => ({ name: `addr${i + 1}`, properties: { ipAddress: ip, virtualNetwork: { id: vnetRef(v) } } })) } : null }],
+      probes: [{ name: 'probe', properties: { protocol: 'Tcp', port: v.probe_port, intervalInSeconds: 5, numberOfProbes: 2 } }],
+      loadBalancingRules: [{ name: 'rule', properties: { frontendIPConfiguration: { id: lbChild(v, 'frontendIPConfigurations', 'frontend') }, backendAddressPool: { id: lbChild(v, 'backendAddressPools', 'backend') },
+        probe: { id: lbChild(v, 'probes', 'probe') }, protocol: v.protocol, frontendPort: v.frontend_port, backendPort: v.backend_port, enableFloatingIP: false, idleTimeoutInMinutes: 4 } }],
+    };
+    return internal ? [r] : [pipOf(v, `${v.name}-pip`), r];
+  }
+  function lbTf(v) {
+    const internal = v.kind === 'Internal';
+    const out = [tfVnet(v, v.vnet), ...(internal ? [tfSubnet(v, v.subnet)] : [tfPip(v, `${v.name}-pip`)]),
+      ['resource', 'azurerm_lb', 'this', tagsLast({ ...tfCommon(v), sku: 'Standard', frontend_ip_configuration: new Block(internal
+        ? { name: 'frontend', subnet_id: new Raw('data.azurerm_subnet.this.id'), private_ip_address_allocation: v.private_ip ? 'Static' : 'Dynamic', private_ip_address: v.private_ip }
+        : { name: 'frontend', public_ip_address_id: new Raw('azurerm_public_ip.this.id') }) })],
+      ['resource', 'azurerm_lb_backend_address_pool', 'this', { name: 'backend', loadbalancer_id: new Raw('azurerm_lb.this.id') }]];
+    v.backends.forEach((ip, i) => out.push(['resource', 'azurerm_lb_backend_address_pool_address', `addr${i + 1}`, { name: `addr${i + 1}`,
+      backend_address_pool_id: new Raw('azurerm_lb_backend_address_pool.this.id'), virtual_network_id: new Raw('data.azurerm_virtual_network.this.id'), ip_address: ip }]));
+    out.push(['resource', 'azurerm_lb_probe', 'this', { name: 'probe', loadbalancer_id: new Raw('azurerm_lb.this.id'), protocol: 'Tcp', port: v.probe_port }],
+      ['resource', 'azurerm_lb_rule', 'this', { name: 'rule', loadbalancer_id: new Raw('azurerm_lb.this.id'), protocol: v.protocol, frontend_port: v.frontend_port, backend_port: v.backend_port,
+        frontend_ip_configuration_name: 'frontend', backend_address_pool_ids: [new Raw('azurerm_lb_backend_address_pool.this.id')], probe_id: new Raw('azurerm_lb_probe.this.id') }]);
+    return out;
+  }
+
+  // 24. Application Gateway v2, optionally with a WAF policy
+  const HOST_PAT = String.raw`(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+`;
+  const backendCheck = s => (full('[0-9.]+', s) ? ipCheck(s) : full(HOST_PAT, s) && !s.startsWith('*') ? null : `${repr(s)} must be an IP address or a host name`);
+  const agwFields = [...common('Application gateway name', 'agw-goose-dev', NAME_80, NAME_80_HELP),
+    VNET_FIELD,
+    SUBNET_FIELD('snet-agw', 'A subnet only for this gateway. Its NSG must allow TCP 65200-65535 from GatewayManager.'),
+    Fd('waf', 'Web application firewall (WAF_v2)', 'bool', true),
+    Fd('waf_mode', 'WAF mode', 'choice', 'Prevention', ['Prevention', 'Detection'], { help: 'Detection only logs attacks.' }),
+    portField('listener_port', 'Listener port (HTTP)', 80),
+    Fd('host', 'Host name (blank = basic listener)', 'text', '', [], { required: false, pattern: HOST_PAT, help: 'such as www.contoso.com' }),
+    Fd('backends', 'Backend targets (IP or host name, one per line)', 'lines', '10.0.1.4', [], { check: backendCheck }),
+    portField('backend_port', 'Backend port (HTTP)', 80),
+    Fd('capacity', 'Instance count', 'int', 1, [], { rng: [1, 125] }),
+    TAGS];
+  const agwChild = (v, kind, name) => new Ref(kind, `Microsoft.Network/applicationGateways/${kind}`, `${v.name}/${name}`, true);
+  const isIp = s => full('[0-9.]+', s);
+  function agwArm(v) {
+    const sku = v.waf ? 'WAF_v2' : 'Standard_v2', out = [pipOf(v, `${v.name}-pip`)];
+    const waf = new Ref('waf', 'Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies', `${v.name}-waf`);
+    if (v.waf) {
+      const w = base(v, 'waf', waf.type, NET_API, waf.name);
+      w.properties = { policySettings: { state: 'Enabled', mode: v.waf_mode }, managedRules: { managedRuleSets: [{ ruleSetType: 'OWASP', ruleSetVersion: '3.2' }] } };
+      out.push(w);
+    }
+    const r = base(v, 'agw', 'Microsoft.Network/applicationGateways', NET_API);
+    r.properties = {
+      sku: { name: sku, tier: sku, capacity: v.capacity }, firewallPolicy: v.waf ? { id: waf } : null,
+      gatewayIPConfigurations: [{ name: 'gateway', properties: { subnet: { id: subnetRef(v, v.subnet) } } }],
+      frontendIPConfigurations: [{ name: 'frontend', properties: { publicIPAddress: { id: pipRef(`${v.name}-pip`) } } }],
+      frontendPorts: [{ name: 'port', properties: { port: v.listener_port } }],
+      // IPs, then host names: the Terraform provider keeps them in two lists, so all three formats use that order
+      backendAddressPools: [{ name: 'backend', properties: { backendAddresses: [...v.backends.filter(isIp).map(ipAddress => ({ ipAddress })), ...v.backends.filter(b => !isIp(b)).map(fqdn => ({ fqdn }))] } }],
+      backendHttpSettingsCollection: [{ name: 'http', properties: { port: v.backend_port, protocol: 'Http', cookieBasedAffinity: 'Disabled', requestTimeout: 30 } }],
+      httpListeners: [{ name: 'listener', properties: { frontendIPConfiguration: { id: agwChild(v, 'frontendIPConfigurations', 'frontend') }, frontendPort: { id: agwChild(v, 'frontendPorts', 'port') },
+        protocol: 'Http', hostName: v.host } }],
+      requestRoutingRules: [{ name: 'rule', properties: { ruleType: 'Basic', priority: 100, httpListener: { id: agwChild(v, 'httpListeners', 'listener') },
+        backendAddressPool: { id: agwChild(v, 'backendAddressPools', 'backend') }, backendHttpSettings: { id: agwChild(v, 'backendHttpSettingsCollection', 'http') } } }],
+    };
+    out.push(r);
+    return out;
+  }
+  function agwTf(v) {
+    const sku = v.waf ? 'WAF_v2' : 'Standard_v2', ips = v.backends.filter(isIp), fqdns = v.backends.filter(b => !isIp(b));
+    const out = [tfSubnet(v, v.subnet), tfPip(v, `${v.name}-pip`)];
+    if (v.waf) out.push(['resource', 'azurerm_web_application_firewall_policy', 'this', tagsLast({ ...tfCommon(v, `${v.name}-waf`),
+      policy_settings: new Block({ enabled: true, mode: v.waf_mode }), managed_rules: new Block({ managed_rule_set: new Block({ type: 'OWASP', version: '3.2' }) }) })]);
+    out.push(['resource', 'azurerm_application_gateway', 'this', tagsLast({ ...tfCommon(v), firewall_policy_id: v.waf ? new Raw('azurerm_web_application_firewall_policy.this.id') : null,
+      sku: new Block({ name: sku, tier: sku, capacity: v.capacity }),
+      gateway_ip_configuration: new Block({ name: 'gateway', subnet_id: new Raw('data.azurerm_subnet.this.id') }),
+      frontend_ip_configuration: new Block({ name: 'frontend', public_ip_address_id: new Raw('azurerm_public_ip.this.id') }),
+      frontend_port: new Block({ name: 'port', port: v.listener_port }),
+      backend_address_pool: new Block({ name: 'backend', ip_addresses: ips.length ? ips : null, fqdns: fqdns.length ? fqdns : null }),
+      backend_http_settings: new Block({ name: 'http', port: v.backend_port, protocol: 'Http', cookie_based_affinity: 'Disabled', request_timeout: 30 }),
+      http_listener: new Block({ name: 'listener', frontend_ip_configuration_name: 'frontend', frontend_port_name: 'port', protocol: 'Http', host_name: v.host }),
+      request_routing_rule: new Block({ name: 'rule', rule_type: 'Basic', priority: 100, http_listener_name: 'listener', backend_address_pool_name: 'backend', backend_http_settings_name: 'http' }) })]);
+    return out;
+  }
+
+  // 25. Private endpoint, optionally with its privatelink DNS zone linked to the VNet
+  const PE_TARGETS = { // label -> [resource type, group ID, ARM zone name, Bicep zone name, Terraform zone name]
+    'Storage account (blob)': ['Microsoft.Storage/storageAccounts', 'blob', "format('privatelink.blob.{0}', environment().suffixes.storage)", "'privatelink.blob.${environment().suffixes.storage}'", 'privatelink.blob.core.windows.net'],
+    'Azure SQL server': ['Microsoft.Sql/servers', 'sqlServer', "format('privatelink{0}', environment().suffixes.sqlServerHostname)", "'privatelink${environment().suffixes.sqlServerHostname}'", 'privatelink.database.windows.net'],
+    'Key Vault': ['Microsoft.KeyVault/vaults', 'vault', null, null, 'privatelink.vaultcore.azure.net'],
+    'Web app': ['Microsoft.Web/sites', 'sites', null, null, 'privatelink.azurewebsites.net'],
+  };
+  const peFields = [...common('Private endpoint name', 'pe-goose-dev', NAME_80, NAME_80_HELP),
+    VNET_FIELD,
+    SUBNET_FIELD('snet-app'),
+    Fd('target_type', 'Target service', 'choice', 'Storage account (blob)', Object.keys(PE_TARGETS)),
+    Fd('target', 'Existing target resource name', 'text', 'stgoosedev001', [], { pattern: '[A-Za-z0-9][A-Za-z0-9-]{1,62}', help: '2-63 letters, numbers, -' }),
+    Fd('target_rg', 'Target resource group (blank = same)', 'text', '', [], { required: false, pattern: RG_PAT, help: RG_HELP }),
+    Fd('dns_zone', 'Create the privatelink DNS zone, link it to the VNet and register the endpoint', 'bool', true, [], { help: 'Off = clients still resolve the public IP of the service.' }),
+    TAGS];
+  function peArm(v) {
+    const [type, group, zArm, zBicep, zTf] = PE_TARGETS[v.target_type];
+    const zone = new Ref('zone', 'Microsoft.Network/privateDnsZones', zArm ? new Expr(zArm, zBicep) : zTf);
+    const pe = base(v, 'pe', 'Microsoft.Network/privateEndpoints', NET_API);
+    pe.properties = { subnet: { id: subnetRef(v, v.subnet) }, privateLinkServiceConnections: [{ name: v.name, properties: {
+      privateLinkServiceId: new Ref('target', type, v.target, true, v.target_rg && v.target_rg !== v.rg ? v.target_rg : null), groupIds: [group] } }] };
+    const out = [pe];
+    if (v.dns_zone) {
+      out.unshift({ sym: 'zone', type: zone.type, apiVersion: '2020-06-01', name: zone.name, location: 'global', tags: tagMap(v) },
+        { sym: 'zoneLink', type: `${zone.type}/virtualNetworkLinks`, apiVersion: '2020-06-01', name: `link-${v.vnet}`, parent: zone, location: 'global',
+          properties: { virtualNetwork: { id: vnetRef(v) }, registrationEnabled: false } });
+      out.push({ sym: 'zoneGroup', type: 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups', apiVersion: NET_API, name: 'default', parent: new Ref('pe', pe.type, v.name),
+        properties: { privateDnsZoneConfigs: [{ name: 'config', properties: { privateDnsZoneId: zone } }] } });
+    }
+    return out;
+  }
+  function peTf(v) {
+    const [type, group, , , zone] = PE_TARGETS[v.target_type];
+    const out = [TF_CLIENT, tfSubnet(v, v.subnet)];
+    if (v.dns_zone) out.push(tfVnet(v, v.vnet), ['resource', 'azurerm_private_dns_zone', 'this', { name: zone, resource_group_name: v.rg, tags: tagMap(v) }],
+      ['resource', 'azurerm_private_dns_zone_virtual_network_link', 'this', { name: `link-${v.vnet}`, resource_group_name: v.rg, private_dns_zone_name: new Raw('azurerm_private_dns_zone.this.name'),
+        virtual_network_id: new Raw('data.azurerm_virtual_network.this.id'), registration_enabled: false, tags: tagMap(v) }]);
+    out.push(['resource', 'azurerm_private_endpoint', 'this', tagsLast({ ...tfCommon(v), subnet_id: new Raw('data.azurerm_subnet.this.id'),
+      private_service_connection: new Block({ name: v.name, private_connection_resource_id: tfId(type, v.target_rg || v.rg, v.target), subresource_names: [group], is_manual_connection: false }),
+      private_dns_zone_group: v.dns_zone ? new Block({ name: 'default', private_dns_zone_ids: [new Raw('azurerm_private_dns_zone.this.id')] }) : null })]);
+    return out;
+  }
+
   const CATALOG = [
     Res('Resource Group', 'Management', rgFields, rgArm, rgTf, { scope: 'subscription', notes: 'Bicep/ARM deploy at subscription scope (az deployment sub create).' }),
     Res('Virtual Network', 'Networking', vnetFields, vnetArm, vnetTf, { check: vnetCheck }),
     Res('Network Security Group', 'Networking', nsgFields, nsgArm, nsgTf, { check: nsgCheck }),
     Res('Public IP Address', 'Networking', pipFields, pipArm, pipTf),
+    Res('Subnet', 'Networking', subnetFields, subnetArm, subnetTf, { notes: 'Adds a subnet to an existing VNet, with an optional NSG, route table and NAT gateway that exist already.' }),
+    Res('Route Table (UDRs)', 'Networking', rtFields, rtArm, rtTf, { check: rtCheck, notes: 'Longest prefix wins. Attach it to a subnet with the Subnet form. 0.0.0.0/0 to a VirtualAppliance sends internet traffic through a firewall or NVA.' }),
+    Res('NAT Gateway', 'Networking', natFields, natArm, natTf, { notes: 'Creates the NAT gateway and its public IP. Attach it to subnets with the Subnet form.' }),
+    Res('VNet Peering', 'Networking', peeringFields, peeringArm, peeringTf, { check: peeringCheck, notes: 'Connects two existing VNets in one resource group. Peering is not transitive.' }),
+    Res('Azure Firewall', 'Networking', fwFields, fwArm, fwTf, { check: fwCheck, warn: v => (fwRules(v).some(([, , src, dst]) => src === '*' && dst === '*') ? 'a rule allows any source to any destination.' : null), notes: 'Creates the firewall, its public IP and a firewall policy with network rules.' }),
+    Res('Azure Bastion', 'Networking', basFields, basArm, basTf, { notes: 'Browser RDP and SSH over TLS. Creates Bastion and its public IP.' }),
+    Res('VPN Gateway', 'Networking', vpnFields, vpnArm, vpnTf, { check: vpnCheck, notes: 'Route-based VPN gateway. With an on-premises site it also adds a local network gateway and an IPsec connection. The shared key is a secure deploy-time parameter. Terraform keeps it as plain text in the state file: keep the state in a private backend.' }),
+    Res('Load Balancer', 'Networking', lbFields, lbArm, lbTf, { check: lbCheck, warn: v => (v.kind === 'Public' ? 'the frontend is public. Only the NSG of the backend subnet limits who can connect.' : null), notes: 'Standard load balancer with one rule, a TCP health probe and an IP-based backend pool.' }),
+    Res('Application Gateway', 'Networking', agwFields, agwArm, agwTf, { warn: v => (!v.waf ? 'no WAF: web attacks reach the backends.' : v.waf_mode === 'Detection' ? 'the WAF is in Detection mode, so it only logs attacks.' : null), notes: 'Application Gateway v2 with one HTTP listener and rule, and an optional WAF policy (OWASP 3.2).' }),
+    Res('Private Endpoint', 'Networking', peFields, peArm, peTf, { notes: 'Private IP for an existing PaaS resource. The DNS zone makes the service name resolve to that IP inside the VNet.' }),
     Res('Linux Virtual Machine', 'Compute', vmFields, vmArm, vmTf, { notes: 'Uses an existing VNet/subnet. SSH key is a deploy-time parameter; password login is off.' }),
     Res('App Service (Linux Web App)', 'Web', appFields, appArm, appTf, { notes: 'Creates the plan and the app. HTTPS only, TLS 1.2, FTP off.' }),
     Res('Storage Account', 'Storage', saFields, saArm, saTf, { notes: 'HTTPS only, TLS 1.2.' }),

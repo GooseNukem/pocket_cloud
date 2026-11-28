@@ -12,11 +12,13 @@ const golden = JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(__dirname, '
 const byName = Object.fromEntries(I.CATALOG.map(r => [r.name, r]));
 
 test('golden file covers every catalog resource', () => {
-  assert.deepEqual([...new Set(golden.map(c => c.res))], I.CATALOG.map(r => r.name));
+  const names = [...new Set(golden.map(c => c.res))]; // the 15 goose resources; the networking resources after them are Pocket Cloud additions
+  assert.equal(names.length, 15);
+  assert.deepEqual(names, I.CATALOG.filter(r => names.includes(r.name)).map(r => r.name));
   assert.ok(golden.filter(c => !c.errors.length).length > 100, 'enough cases produce code');
 });
 
-for (const res of I.CATALOG) {
+for (const res of I.CATALOG.filter(r => golden.some(g => g.res === r.name))) {
   test(`same output as Python: ${res.name}`, () => {
     for (const c of golden.filter(g => g.res === res.name)) {
       const out = I.generate(byName[c.res], c.raw, I.FORMATS);

@@ -549,10 +549,11 @@
     } catch (er) { report(box, 'Import failed: ' + er.message, [], true); msg('Import failed.', true); }
   }
   const iacState = { res: null, inputs: {}, code: {}, fmt: I.FORMATS[0] };
-  function fillIacLists() { // suggestions for "Existing VNet name" and "Existing subnet name"
-    const opts = t => topo.items.filter(i => i.type === t).map(i => i.name);
-    $('iac-dl-vnet')?.replaceChildren(...[...new Set(opts('vnet'))].map(v => h('option', { value: v })));
-    $('iac-dl-subnet')?.replaceChildren(...[...new Set(opts('subnet'))].map(v => h('option', { value: v })));
+  // Form fields that name an existing resource get the names of matching canvas items as suggestions.
+  const CANVAS_LISTS = { vnet: 'vnet', remote_vnet: 'vnet', subnet: 'subnet', nsg: 'nsg', route_table: 'routeTable', nat_gateway: 'natGateway', target: 'paas' };
+  function fillIacLists() {
+    for (const t of new Set(Object.values(CANVAS_LISTS)))
+      $('iac-canvas-' + t)?.replaceChildren(...[...new Set(topo.items.filter(i => i.type === t).map(i => i.name))].map(v => h('option', { value: v })));
   }
   function iacField(f) {
     const id = 'iac-' + f.key, help = f.help ? h('p', { class: 'hint' }, f.help) : null;
@@ -570,7 +571,7 @@
     if (f.kind === 'lines' || f.kind === 'code') c = h('textarea', { id, rows: Math.max(f.kind === 'code' ? 7 : 3, String(f.default).split('\n').length + 1), spellcheck: 'false', class: 'mono' });
     else if (f.kind === 'choice' && !f.editable) c = h('select', { id }, f.choices.map(x => h('option', { value: x }, x)));
     else {
-      const dl = f.kind === 'choice' ? 'iac-dl-' + f.key : f.key === 'vnet' || f.key === 'subnet' ? 'iac-dl-' + f.key : null;
+      const dl = f.kind === 'choice' ? 'iac-dl-' + f.key : Object.hasOwn(CANVAS_LISTS, f.key) ? 'iac-canvas-' + CANVAS_LISTS[f.key] : null;
       c = h('input', { id, type: 'text', autocomplete: 'off', list: dl });
     }
     c.value = String(f.default ?? '');
@@ -631,7 +632,7 @@
       h('h2', {}, 'Create a resource'),
       h('div', { class: 'row' }, [h('label', { for: 'iac-res' }, 'Resource'), pick]),
       h('div', { id: 'iac-form' }),
-      h('datalist', { id: 'iac-dl-vnet' }), h('datalist', { id: 'iac-dl-subnet' }),
+      ...[...new Set(Object.values(CANVAS_LISTS))].map(t => h('datalist', { id: 'iac-canvas-' + t })),
       h('div', { class: 'actions' }, [h('span', {}, 'Output as:'), ...fmts]),
       h('div', { class: 'actions' }, [h('label', { class: 'chk' }, [h('input', { type: 'checkbox', id: 'iac-canvas', checked: true }), 'Add to canvas']), h('button', { type: 'button', class: 'honk', click: honk }, 'Honk! Create')]),
       h('div', { id: 'iac-out', 'aria-live': 'polite' }),

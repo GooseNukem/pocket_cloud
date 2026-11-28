@@ -461,7 +461,13 @@
       case 'contains': return Array.isArray(args[0]) ? args[0].includes(args[1]) : typeof args[0] === 'string' ? args[0].includes(args[1]) : isObj(args[0]) ? Object.hasOwn(args[0], args[1]) : U(n);
       case 'union': return args.every(isObj) ? Object.assign(obj(), ...args) : args.every(Array.isArray) ? [...new Set(args.flat())] : U(n);
       case 'json': try { return typeof args[0] === 'string' ? JSON.parse(args[0]) : U(n); } catch { return U(n); }
-      case 'resourcegroup': case 'subscription': case 'deployment': case 'tenant': case 'environment': {
+      case 'environment': { // the public Azure cloud: the names the simulator uses for PaaS and private DNS zones
+        const o = obj(), sfx = obj();
+        Object.assign(sfx, { storage: 'core.windows.net', sqlServerHostname: '.database.windows.net', keyvaultDns: '.vault.azure.net', acrLoginServer: '.azurecr.io' });
+        o.name = 'AzureCloud'; o.suffixes = sfx;
+        return o;
+      }
+      case 'resourcegroup': case 'subscription': case 'deployment': case 'tenant': {
         const o = obj(); for (const k of ['id', 'name', 'location', 'subscriptionId', 'tenantId']) o[k] = U(`${name}().${k}`); return o;
       }
       default: return U(`${name}()`);
@@ -817,6 +823,7 @@
     azurerm_lb_probe: (a, b, n) => ({ rec: { type: AZ.lb + '/probes', name: `${pn(a('loadbalancer_id'))}/${n}`, props: { port: a('port') } } }),
     azurerm_lb_rule: (a, b, n) => ({ rec: { type: AZ.lb + '/loadBalancingRules', name: `${pn(a('loadbalancer_id'))}/${n}`, props: { protocol: a('protocol'), frontendPort: a('frontend_port'), backendPort: a('backend_port'), probe: idObj(a('probe_id')) } } }),
     azurerm_lb_outbound_rule: (a, b, n) => ({ rec: { type: AZ.lb + '/outboundRules', name: `${pn(a('loadbalancer_id'))}/${n}` } }),
+    azurerm_lb_backend_address_pool_address: a => ({ patch: { target: a('backend_address_pool_id'), push: 'loadBalancerBackendAddresses', value: { properties: { ipAddress: a('ip_address') } } } }),
     azurerm_network_interface_backend_address_pool_association: a => ({ patch: { target: a('network_interface_id'), push: '$lbPools', value: a('backend_address_pool_id') } }),
     azurerm_network_interface_application_gateway_backend_address_pool_association: a => ({ patch: { target: a('network_interface_id'), push: '$agPools', value: a('backend_address_pool_id') } }),
     azurerm_application_gateway: (a, b, n) => ({ rec: { type: AZ.appgw, name: n, props: {
@@ -917,6 +924,7 @@
         return U(n);
       },
       call(name, a) {
+        if (name === 'format' && typeof a[0] === 'string') { let i = 1; return a[0].replace(/%[sd%]/g, m => (m === '%%' ? '%' : (v => (prim(v) ? String(v) : '?'))(a[i++]))); }
         if (a.some(isU)) return a.find(isU);
         switch (name) {
           case 'lower': case 'upper': return typeof a[0] === 'string' ? (name === 'lower' ? a[0].toLowerCase() : a[0].toUpperCase()) : U(name);
@@ -1023,7 +1031,7 @@
   // Types that the mapper reads but that are not in CANVAS (they are found through other records, or make items of several kinds).
   const READ = new Set([T.peer, T.vm, T.fw, T.bas, T.vng, T.pe, T.conn, T.ruleset, 'aws_instance', 'aws_dx_gateway_association', 'aws_route53_resolver_endpoint', 'aws_vpc_endpoint', 'aws_dx_vif']);
   // Known types that have no item on the canvas: no warning, only a note.
-  const NOT_DRAWN = /^(microsoft\.resources\/|microsoft\.web\/serverfarms|microsoft\.network\/(publicipaddresses|networkinterfaces)$|microsoft\.sql\/servers\/|microsoft\.storage\/storageaccounts\/|microsoft\.keyvault\/vaults\/|microsoft\.operationalinsights\/|microsoft\.securityinsights\/|microsoft\.insights\/|microsoft\.authorization\/|microsoft\.managedidentity\/|microsoft\.web\/sites\/|aws_internet_gateway$|aws_vpn_gateway$|microsoft\.network\/virtualwans$|azurerm_virtual_wan$|azurerm_(resource_group|service_plan|mssql_database|log_analytics_workspace|sentinel_\w+|monitor_\w+|role_\w+|user_assigned_identity|key_vault_\w+|storage_(container|blob|share|queue|table)\w*|application_insights|public_ip)$)/;
+  const NOT_DRAWN = /^(microsoft\.resources\/|microsoft\.web\/serverfarms|microsoft\.network\/(publicipaddresses|networkinterfaces)$|microsoft\.sql\/servers\/|microsoft\.storage\/storageaccounts\/|microsoft\.keyvault\/vaults\/|microsoft\.operationalinsights\/|microsoft\.securityinsights\/|microsoft\.insights\/|microsoft\.authorization\/|microsoft\.managedidentity\/|microsoft\.web\/sites\/|aws_internet_gateway$|aws_vpn_gateway$|microsoft\.network\/virtualwans$|azurerm_virtual_wan$|azurerm_(resource_group|service_plan|mssql_database|log_analytics_workspace|sentinel_\w+|monitor_\w+|role_\w+|user_assigned_identity|key_vault_\w+|storage_(container|blob|share|queue|table)\w*|application_insights|public_ip|nat_gateway_public_ip_association)$)/;
   const key = (type, name) => `${lc(type)}|${lc(name)}`;
   const last = n => String(n).split('/').at(-1);
   const str = v => (typeof v === 'string' ? v : '');
@@ -1140,6 +1148,7 @@
       for (const n of nics) { if (n && n !== r) used.add(n); for (const c of cfgs(n)) { const p = recOf(c?.properties?.publicIPAddress?.id); if (p) used.add(p); } }
     }
     for (const r of [...byType(T.lb), ...byType(T.appgw)]) for (const f of kids(r, 'frontendIPConfigurations')) { const p = recOf(P(f).publicIPAddress?.id); if (p) used.add(p); }
+    for (const r of byType(T.nat)) for (const x of arr(r.props.publicIpAddresses)) { const p = recOf(x?.id); if (p) used.add(p); }
     for (const r of recs.values()) if (!used.has(r) && !r.folded && !CANVAS[r.t] && !PAAS[r.t] && !READ.has(r.t)) {
       if (NOT_DRAWN.test(r.t) || r.t === T.nic) notDrawn.set(r.type, (notDrawn.get(r.type) || 0) + 1);
       else unsupported.set(r.type, (unsupported.get(r.type) || 0) + 1);
@@ -1186,7 +1195,7 @@
     for (const r of byType(T.rt)) {
       const rows = kids(r, 'routes');
       add('routeTable', { name: last(r.name), propagateGatewayRoutes: r.props.disableBgpRoutePropagation !== true, routes: rows.filter(isObj).map(x => { const p = isObj(x.properties) ? x.properties : obj();
-        return { name: str(x.name), prefix: str(p.addressPrefix), nextHopType: str(p.nextHopType) || 'None', nextHopIp: str(p.nextHopIpAddress) }; }) }, r);
+        return { name: str(x.name), prefix: str(p.addressPrefix), nextHopType: p.nextHopType === 'VnetLocal' ? 'VirtualNetwork' : str(p.nextHopType) || 'None', nextHopIp: str(p.nextHopIpAddress) }; }) }, r);
     }
     for (const r of byType(T.nat)) add('natGateway', { name: last(r.name), sku: opt(r.sku?.name, ['Standard', 'StandardV2']), publicIp: E.nextPublicIp(ctx) }, r);
     for (const r of byType(T.fwpol)) {
