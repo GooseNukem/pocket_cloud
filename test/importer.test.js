@@ -302,3 +302,143 @@ test('type names such as __proto__ and constructor are only "not supported"', ()
     properties: { subnets: [{ name: 's', properties: { addressPrefix: '10.0.0.0/24', serviceEndpoints: [{ service: 'constructor' }] } }] } }] }));
   assert.deepEqual(byName(a.items, 's').serviceEndpoints, []);
 });
+
+// ---------------------------------------------------------------- Azure services and AWS networking (step 1 types)
+// azure-services.json was compiled from azure-services.bicep by the real Bicep CLI (az bicep build, 0.49.2).
+const svc = { tf: imp('azure-services.tf', fx('azure-services.tf')), bicep: imp('azure-services.bicep', fx('azure-services.bicep')), arm: imp('azure-services.json', fx('azure-services.json')) };
+
+test('azure services: Terraform, Bicep and compiled ARM give the same items', () => {
+  assert.deepEqual(svc.tf.items, svc.bicep.items);
+  assert.deepEqual(svc.arm.items, svc.bicep.items);
+  assert.equal(svc.bicep.items.length, 38);
+});
+
+test('azure services: item values match the fixture source', () => {
+  const it = svc.bicep.items, get = n => byName(it, n);
+  // load balancer: frontend, pool members from the NICs, rule and probe
+  assert.deepEqual([get('ilb-web').kind, get('ilb-web').ip, get('ilb-web').subnet], ['Internal', '10.10.3.10', get('snet-ilb').id]);
+  assert.deepEqual(get('ilb-web').backends, [get('vm-web1').id, get('vm-web2').id]);
+  assert.deepEqual(get('ilb-web').rules, [{ name: 'http', protocol: 'TCP', frontendPort: 80, backendPort: 80, probePort: 80 }]);
+  // application gateway: listener port from the frontend port, backends from the NICs, WAF policy
+  assert.deepEqual(get('agw-web').listeners, [{ name: 'listener-http', port: 80, protocol: 'HTTP', host: '' }]);
+  assert.deepEqual(get('agw-web').rules, [{ name: 'rule-web', priority: 100, listener: 'listener-http', path: '', backends: 'vm-web1, vm-web2', backendPort: 80 }]);
+  assert.equal(get('agw-web').wafPolicy, get('waf-agw').id);
+  assert.deepEqual(get('waf-agw').customRules, [{ name: 'blockBadNet', priority: 10, matchVariable: 'RemoteAddr', value: '198.51.100.0/24', action: 'Block' }]);
+  assert.equal(get('waf-agw').mode, 'Prevention');
+  // ASGs on the NICs and in the NSG rule
+  assert.deepEqual(get('vm-web1').asgs, [get('asg-web').id]);
+  assert.equal(get('nsg-web').rules[0].destination, 'asg-web');
+  // firewall policy: parent, IDPS and one rule of each kind, ordered by rule collection priority
+  assert.equal(get('fwp-app').parent, get('fwp-base').id);
+  assert.equal(get('fwp-app').idps, 'Alert');
+  assert.deepEqual(get('fwp-app').dnatRules, [{ name: 'dnat-web', priority: 100, protocol: 'TCP', source: '*', port: 8443, translatedAddress: '10.10.1.10', translatedPort: 80 }]);
+  assert.deepEqual(get('fwp-app').networkRules, [{ name: 'dns', priority: 200, action: 'Allow', protocol: 'UDP', source: '10.10.0.0/16', destination: '8.8.8.8', ports: '53' }]);
+  assert.deepEqual(get('fwp-app').appRules, [{ name: 'microsoft', priority: 300, action: 'Allow', source: '10.10.0.0/16', fqdns: '*.microsoft.com', protocols: 'Https:443' }]);
+  // VPN: the local network gateway becomes the site; the key is a placeholder on both ends, never the file's value
+  assert.deepEqual([get('lng-branch').type, get('lng-branch').publicIp, get('lng-branch').addressSpace], ['onprem', '198.51.100.10', '192.168.10.0/24']);
+  assert.equal(get('cn-branch').ipsecPolicy, 'AES256-SHA256-DH14');
+  assert.equal(get('cn-branch').sharedKey, get('lng-branch').vpnSharedKey);
+  assert.match(svc.bicep.notes.join(' '), /Shared keys are not imported/);
+  // ExpressRoute
+  assert.deepEqual([get('erc-hq').sku, get('erc-hq').bandwidth, get('erc-hq').privatePeering], ['Premium', '1 Gbps', true]);
+  assert.deepEqual([get('cn-er').gateway, get('cn-er').circuit, get('cn-er').fastPath], [get('ergw-app').id, get('erc-hq').id, true]);
+  // Route Server, DNS Private Resolver, Private Link service
+  assert.deepEqual([get('rs-app').subnet, get('rs-app').peers, get('rs-app').branchToBranch], [get('RouteServerSubnet').id, [get('vm-web1').id], true]);
+  assert.deepEqual([get('dnspr-app').ip, get('dnspr-app').rulesetVnets], ['10.10.7.4', [get('vnet-app').id]]);
+  assert.deepEqual(get('dnspr-app').forwardingRules, [{ domain: 'corp.contoso.com', targetIp: '192.168.10.53' }]);
+  assert.equal(get('pls-web').lb, get('ilb-web').id);
+  // Front Door, Traffic Manager
+  assert.deepEqual([get('fd-app').sku, get('fd-app').fqdn, get('fd-app').wafPolicy], ['Premium', 'pocket-app.azurefd.net', get('waffdapp').id]);
+  assert.deepEqual(get('fd-app').origins.map(o => [o.target, o.group]), [['stpocketweb', 'web']]); // the origin host name is the storage account
+  assert.deepEqual(get('tm-app').endpoints.map(e => [e.target, e.priority]), [['agw-web', 1], ['dr.contoso.com', 2]]); // the public IP belongs to agw-web
+  // secured Virtual WAN hub
+  assert.deepEqual([get('hub-weu').firewall, get('hub-weu').firewallPolicy, get('hub-weu').routingIntent], [true, get('fwp-base').id, 'Both']);
+  assert.deepEqual([get('conn-spoke2').hub, get('conn-spoke2').vnet], [get('hub-weu').id, get('vnet-spoke2').id]);
+});
+
+test('azure services: packets follow Azure rules after import', () => {
+  const topo = { items: [...svc.bicep.items] };
+  for (const [name, ip] of [['client', '203.0.113.10'], ['bad-client', '198.51.100.20']]) topo.items.push(E.createItem(topo, 'internet', { name, ip }));
+  const id = n => byName(topo.items, n).id, agw = byName(topo.items, 'agw-web').publicIp;
+  const run = (src, dst, port) => E.trace(topo, { src: id(src), dst, protocol: 'TCP', port });
+  // Internet to the App Gateway: the WAF passes it, and nsg-web allows port 80 from the gateway subnet to asg-web.
+  assert.equal(run('client', agw, 80).result, 'delivered');
+  // The WAF custom rule blocks 198.51.100.0/24 in Prevention mode.
+  assert.match(run('bad-client', agw, 80).hops.at(-1).msg, /blockBadNet/);
+  // The internal LB keeps the client source IP, so nsg-web rule 200 (deny port 80 from VirtualNetwork) applies.
+  assert.match(run('vm-web2', '10.10.3.10', 80).hops.at(-1).msg, /deny-http-other/);
+  // Traffic Manager answers with its priority 1 endpoint, the App Gateway.
+  assert.equal(run('client', 'pocket-app.trafficmanager.net', 80).result, 'delivered');
+});
+
+const aws = imp('aws-network.tf', fx('aws-network.tf'));
+
+test('aws network: item values match the fixture source', () => {
+  const it = aws.items, get = n => byName(it, n);
+  // security group rules from aws_security_group_rule, aws_vpc_security_group_*_rule and inline blocks
+  assert.deepEqual(get('sg-app').rules.map(r => [r.direction, r.protocol, r.ports, r.peer]), [['Inbound', 'TCP', '443', '10.0.0.0/8'], ['Outbound', '*', '*', '0.0.0.0/0']]);
+  assert.deepEqual(get('sg-b').rules, get('sg-app').rules); // the same rules written three ways
+  assert.deepEqual(get('sg-c').rules, get('sg-app').rules);
+  // route targets by name: transit gateway, peering
+  assert.deepEqual(get('rt-a').routes, [{ destination: '10.41.0.0/16', target: 'tgw-core' }, { destination: '10.42.0.0/16', target: 'pcx-a-c' }]);
+  assert.deepEqual(get('rt-b').routes, [{ destination: '10.40.0.0/16', target: 'tgw-core' }]); // from a separate aws_route
+  assert.equal(get('rt-b').propagateVgw, true);
+  // the transit gateway default route table: attachments associate with it and propagate into it (AWS defaults)
+  const def = get('tgw-core-default');
+  assert.deepEqual([get('att-a').routeTable, get('att-a').propagateTo, get('att-b').routeTable], [def.id, [def.id], def.id]);
+  // Site-to-Site VPN on the VGW of vpc-b, static route 192.168.50.0/24
+  assert.deepEqual([get('vpn-dc').vpc, get('vpn-dc').customer, get('vpn-dc').routing, get('vpn-dc').staticRoutes], [get('vpc-b').id, get('cgw-dc').id, 'Static', '192.168.50.0/24']);
+  assert.deepEqual([get('cgw-dc').publicIp, get('cgw-dc').addressSpace], ['198.51.100.77', '192.168.50.0/24']);
+  assert.equal(get('vpc-b').vgw, true);
+  // Route 53: zone_id references, the zone association, a record relative to the zone, resolver endpoints and rule
+  assert.deepEqual(get('internal.pocket').vpcs, [get('vpc-a').id, get('vpc-c').id]);
+  assert.deepEqual(get('internal.pocket').records, [{ name: 'api', ip: '10.40.1.10' }]);
+  assert.deepEqual([get('r53-in').type, get('r53-in').ip, get('r53-out').type], ['r53Inbound', '10.40.1.53', 'r53Outbound']);
+  assert.deepEqual([get('fwd-corp').domain, get('fwd-corp').targetIps, get('fwd-corp').outbound, get('fwd-corp').vpcs], ['corp.example', '192.168.50.53', get('r53-out').id, [get('vpc-a').id]]);
+  // VPC endpoints: one AWS service item per service
+  assert.deepEqual([get('vpce-s3').type, get('vpce-s3').routeTables, get('aws-s3').service], ['vpceGateway', [get('rt-a').id], 'S3']);
+  assert.deepEqual([get('vpce-sqs').type, get('vpce-sqs').subnet, get('aws-sqs').fqdn], ['vpceInterface', get('a-app').id, 'sqs.us-east-1.amazonaws.com']);
+});
+
+test('aws network: packets follow AWS rules after import', () => {
+  const topo = { items: aws.items.map(i => ({ ...i })) };
+  const id = n => byName(topo.items, n).id;
+  const run = (src, dst, port) => E.trace(topo, { src: id(src), dst, protocol: 'TCP', port });
+  assert.equal(run('ec2-a', '10.41.1.10', 443).result, 'delivered');   // through the transit gateway
+  assert.equal(run('ec2-a', '10.42.1.10', 443).result, 'delivered');   // through the peering
+  assert.match(run('ec2-b', '10.42.1.10', 443).hops.at(-1).msg, /no route/); // peering and TGW are not transitive
+  assert.match(run('ec2-a', '10.41.1.10', 22).hops.at(-1).msg, /Security groups/); // sg-b allows only 443
+  // A private hosted zone answers only when the VPC has DNS hostnames on. vpc-c leaves it at the Terraform default (false).
+  assert.match(run('ec2-c', 'api.internal.pocket', 443).hops.at(-1).msg, /does not resolve/);
+  byName(topo.items, 'vpc-c').enableDnsHostnames = true;
+  assert.equal(run('ec2-c', 'api.internal.pocket', 443).result, 'delivered');
+});
+
+test('Terraform: nested block IDs and one() refer to the right resource', () => {
+  const r = imp('n.tf', [
+    'resource "azurerm_virtual_network" "v" {', ' name = "v1"', ' address_space = ["10.60.0.0/16"]', ' subnet {', '  name = "s1"', '  address_prefixes = ["10.60.1.0/24"]', ' }', '}',
+    'resource "azurerm_lb" "lb" {', ' name = "lb1"', ' frontend_ip_configuration {', '  name = "fe1"', '  subnet_id = "${azurerm_virtual_network.v.id}/subnets/s1"', ' }', '}',
+    'resource "azurerm_private_link_service" "p" {', ' name = "pls1"', ' load_balancer_frontend_ip_configuration_ids = [one(azurerm_lb.lb.frontend_ip_configuration).id]',
+    ' nat_ip_configuration {', '  name = "n"', '  subnet_id = "${azurerm_virtual_network.v.id}/subnets/s1"', ' }', '}'].join('\n'));
+  assert.equal(byName(r.items, 'pls1').lb, byName(r.items, 'lb1').id);
+});
+
+test('many load balancers, resolvers or orphan child resources stay fast, and the notes are capped', () => {
+  const nic = i => ({ type: 'Microsoft.Network/networkInterfaces', name: 'nic' + i, properties: { ipConfigurations: [{ name: 'c', properties: {
+    subnet: { id: "[resourceId('Microsoft.Network/virtualNetworks/subnets','v','s')]" },
+    loadBalancerBackendAddressPools: [0, 1, 2].map(k => ({ id: `[resourceId('Microsoft.Network/loadBalancers/backendAddressPools','lb${k}','p')]` })) } }] } });
+  const lbs = [{ type: 'Microsoft.Network/virtualNetworks', name: 'v', properties: { addressSpace: { addressPrefixes: ['10.0.0.0/8'] }, subnets: [{ name: 's', properties: { addressPrefix: '10.0.0.0/16' } }] } }];
+  for (let i = 0; i < 1000; i++) lbs.push(nic(i), { type: 'Microsoft.Compute/virtualMachines', name: 'vm' + i, properties: { networkProfile: { networkInterfaces: [{ id: `[resourceId('Microsoft.Network/networkInterfaces','nic${i}')]` }] } } });
+  for (let i = 0; i < 5000; i++) lbs.push({ type: 'Microsoft.Network/loadBalancers', name: 'x' + i, properties: {} });
+  const files = [
+    lbs,
+    [...Array.from({ length: 7000 }, (_, i) => ({ type: 'Microsoft.Network/dnsResolvers', name: 'r' + i })),
+      ...Array.from({ length: 7000 }, (_, i) => ({ type: 'Microsoft.Network/dnsForwardingRulesets', name: 'f' + i, properties: { dnsResolverOutboundEndpoints: [0, 1, 2, 3, 4].map(k => ({ id: `/providers/Microsoft.Network/dnsResolvers/r${k}/outboundEndpoints/o` })) } }))],
+    Array.from({ length: 29000 }, (_, i) => ({ type: 'Microsoft.Network/networkSecurityGroups/securityRules', name: 'n/' + i })),
+  ];
+  for (const resources of files) {
+    const t0 = Date.now(), r = imp('a.json', JSON.stringify({ resources }));
+    assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0} ms`);
+    assert.ok(r.notes.length <= 201, `${r.notes.length} notes`);
+  }
+});

@@ -31,7 +31,7 @@ The tool is a simulation. It does not connect to Azure or AWS, and it does not d
 | `importer.js` | Reads Terraform, Bicep and ARM files and makes canvas items | None |
 | `test/*.test.js` | Unit tests for the engine, labs, code writers and importer | Reads files in `test/` |
 | `test/golden_iac.json.gz` | Output of the Python original for 2449 inputs. `test/iac.test.js` compares the port with it. | None |
-| `test/fixtures/` | One hub-spoke network as Terraform, Bicep and ARM. The ARM file is the Bicep file compiled by `az bicep build`. | None |
+| `test/fixtures/` | Two Azure networks (hub-spoke and services) as Terraform, Bicep and ARM, and one AWS network as Terraform. Each ARM file is its Bicep file compiled by `az bicep build`. | None |
 
 ## 3. System diagram
 
@@ -172,12 +172,19 @@ The importer supports these types:
 
 | Area | Azure (ARM type or Terraform `azurerm_` type) | AWS (Terraform) |
 |---|---|---|
-| Networks | virtual network, subnet, peering | `aws_vpc`, `aws_subnet`, `aws_internet_gateway`, `aws_vpn_gateway` |
-| Policies | NSG and rules, route table and routes, NAT gateway, firewall policy, private DNS zone, links and A records | `aws_security_group`, `aws_route_table` and associations |
-| Resources | VM with its NIC, Azure Firewall, Bastion, VPN and ExpressRoute gateway, private endpoint | `aws_instance`, `aws_nat_gateway` |
+| Networks | virtual network, subnet, peering, Virtual WAN hub, hub connection, routing intent, local network gateway (on-premises site) | `aws_vpc`, `aws_subnet`, `aws_internet_gateway`, `aws_vpn_gateway`, `aws_customer_gateway` (on-premises site) |
+| Policies | NSG and rules, ASG, route table and routes, NAT gateway, firewall policy with rule collection groups, WAF policy (Application Gateway and Front Door), private DNS zone, links and A records | `aws_security_group` and rule resources, `aws_route_table`, `aws_route`, transit gateway route tables and routes, Route 53 private hosted zone and records, Resolver rules |
+| Resources | VM with its NIC, load balancer, Application Gateway, Azure Firewall (also in a hub), Bastion, VPN and ExpressRoute gateway, Route Server, DNS Private Resolver, Private Link service, private endpoint | `aws_instance`, `aws_nat_gateway`, Route 53 Resolver endpoints, VPC endpoints (Gateway and Interface) |
+| Global and links | Front Door (Standard and Premium), Traffic Manager, ExpressRoute circuit, VPN and ExpressRoute connections | `aws_ec2_transit_gateway` and VPC attachments, `aws_vpc_peering_connection`, `aws_vpn_connection`, Direct Connect gateway and associations |
 | PaaS | storage account, SQL server, Key Vault, web app | none |
 
 NOTE: The importer reads one instance of a Terraform resource that has `count` or `for_each`. It does not read `dynamic` blocks or modules. The report says so.
+
+NOTE: The importer does not read Direct Connect virtual interfaces, because Terraform does not name the on-premises site. It does not read VPN gateways inside a Virtual WAN hub. A public load balancer goes into the subnet of its first backend VM.
+
+NOTE: A transit gateway with default route table association or propagation gets a route table named `<transit gateway>-default`, as AWS makes one.
+
+NOTE: Azure runs firewall rule collection groups by group priority, then collections by their priority. When a policy has more than one group, the importer sets each rule priority to group priority × 100000 + collection priority, so the order stays the same.
 
 ### 7.3 Code writers
 
@@ -194,6 +201,7 @@ The suite has these parts:
 |---|---|
 | `engine`, `aws`, `aws2`, `review`, `scenarios` | The packet tracer rules and the labs, as in the AZ-700 Packet Tracer |
 | `iac.test.js` | The port gives the same code and errors as the Python original for 2449 inputs |
+| `importer-types.test.js` | Edge cases for each imported Azure and AWS resource type, and a check that no VPN shared key reaches the items |
 | `importer-edge.test.js` | Edge cases for each format, the item map and random damage to the fixtures |
 | `importer.test.js` | One network as Terraform, Bicep and compiled ARM gives the same items. Traces on the result follow Azure and AWS rules. Bad and hostile files give an error, not a crash. |
 
@@ -215,6 +223,7 @@ The tool has no server, no credentials and no network calls. The risks are untru
 | Value size limit | `importer.js` `ev()`, the `call` case | A function result over 100000 list entries or 1 million characters becomes "unknown". |
 | Interpolation depth limit | `importer.js` `closeBrace()`, `subExpr()` | More than 32 levels of `${...}` gives an error. |
 | Record limit | `importer.js` `fromArm()` `walk()` | A file with more than 30000 resources gives an error. |
+| VPN shared keys stay out of the canvas | `importer.js` `toItems()`, `psk()` | The importer never copies a shared key from a file. Both ends of each tunnel get the placeholder `imported-psk`, so the tunnel still works in the simulation. |
 | No prototype in parsed objects and lookup tables | `importer.js` `obj()` and `nproto()` use `Object.create(null)` | A `__proto__` or `constructor` key in a file cannot change JavaScript objects or match a table entry. |
 | No code from files | `importer.js` | The importer has no `eval`, no `Function` and no `RegExp` made from file text. |
 | Linear lexers | `importer.js` `lex()`, `readString()`, `closeBrace()` | Long or crafted input cannot freeze the tab. |

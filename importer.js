@@ -439,6 +439,11 @@
       case 'string': return prim(args[0]) ? String(args[0]) : U(n);
       case 'int': return Number.isFinite(Number(args[0])) ? Math.trunc(Number(args[0])) : U(n);
       case 'bool': return typeof args[0] === 'boolean' ? args[0] : lc(args[0]) === 'true';
+      case 'add': case 'sub': case 'mul': case 'div': case 'mod': case 'min': case 'max': {
+        if (!args.length || !args.every(a => typeof a === 'number')) return U(n);
+        const [a, b] = args;
+        return { add: a + b, sub: a - b, mul: a * b, div: b ? Math.trunc(a / b) : U('div by 0'), mod: b ? a % b : U('mod by 0'), min: Math.min(...args), max: Math.max(...args) }[n];
+      }
       case 'if': return typeof args[0] === 'boolean' ? (args[0] ? args[1] : args[2]) : U(n);
       case 'equals': return prim(args[0]) || args[0] === null ? args[0] === args[1] : U(n);
       case 'not': return typeof args[0] === 'boolean' ? !args[0] : U(n);
@@ -699,13 +704,23 @@
     fwpol: 'Microsoft.Network/firewallPolicies', bas: 'Microsoft.Network/bastionHosts', vng: 'Microsoft.Network/virtualNetworkGateways', pe: 'Microsoft.Network/privateEndpoints',
     pdz: 'Microsoft.Network/privateDnsZones', sa: 'Microsoft.Storage/storageAccounts', sql: 'Microsoft.Sql/servers', kv: 'Microsoft.KeyVault/vaults', site: 'Microsoft.Web/sites',
     rg: 'Microsoft.Resources/resourceGroups', plan: 'Microsoft.Web/serverfarms', law: 'Microsoft.OperationalInsights/workspaces',
+    lb: 'Microsoft.Network/loadBalancers', appgw: 'Microsoft.Network/applicationGateways', asg: 'Microsoft.Network/applicationSecurityGroups',
+    wafag: 'Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies', waffd: 'Microsoft.Network/FrontDoorWebApplicationFirewallPolicies',
+    afd: 'Microsoft.Cdn/profiles', tm: 'Microsoft.Network/trafficManagerProfiles', lng: 'Microsoft.Network/localNetworkGateways', conn: 'Microsoft.Network/connections',
+    erc: 'Microsoft.Network/expressRouteCircuits', vhub: 'Microsoft.Network/virtualHubs', vwan: 'Microsoft.Network/virtualWans', resolver: 'Microsoft.Network/dnsResolvers',
+    ruleset: 'Microsoft.Network/dnsForwardingRulesets', pls: 'Microsoft.Network/privateLinkServices',
   };
   const def = v => (v === undefined || isU(v) ? undefined : v);
+  const ids = v => [].concat(def(v) || []);
+  const idObj = v => (def(v) !== undefined && v !== null ? { id: v } : null);
+  const pn = v => asRef(v)?.name ?? '?'; // the name of the parent resource that an ID points to
+  const tfRuleset = (b, kind, row) => b(kind).map(c => ({ name: c('name'), priority: c('priority'), action: { type: c('action') }, rules: c.blocksOf('rule').map(row) }));
   const pna = v => (v === false ? 'Disabled' : 'Enabled');
   const tfRule = r => ({ name: r('name'), properties: { priority: r('priority'), direction: r('direction'), access: r('access'), protocol: r('protocol'),
     sourceAddressPrefix: def(r('source_address_prefix')), sourceAddressPrefixes: def(r('source_address_prefixes')),
     destinationAddressPrefix: def(r('destination_address_prefix')), destinationAddressPrefixes: def(r('destination_address_prefixes')),
-    destinationPortRange: def(r('destination_port_range')), destinationPortRanges: def(r('destination_port_ranges')) } });
+    destinationPortRange: def(r('destination_port_range')), destinationPortRanges: def(r('destination_port_ranges')),
+    sourceApplicationSecurityGroups: ids(r('source_application_security_group_ids')).map(id => ({ id })), destinationApplicationSecurityGroups: ids(r('destination_application_security_group_ids')).map(id => ({ id })) } });
   const tfRoute = r => ({ name: r('name'), properties: { addressPrefix: r('address_prefix'), nextHopType: r('next_hop_type'), nextHopIpAddress: def(r('next_hop_in_ip_address')) } });
   const ipcfg = b => b('ip_configuration').map(c => ({ properties: { subnet: { id: c('subnet_id') }, privateIPAddress: def(c('private_ip_address')), publicIPAddress: def(c('public_ip_address_id')) ? { id: c('public_ip_address_id') } : null } }));
   const awsName = (a, label) => (isObj(a('tags')) && typeof a('tags').Name === 'string' ? a('tags').Name : label);
@@ -731,8 +746,8 @@
     azurerm_network_interface: (a, b, n) => ({ rec: { type: AZ.nic, name: n, props: { ipConfigurations: ipcfg(b), enableIPForwarding: def(a('ip_forwarding_enabled')) ?? def(a('enable_ip_forwarding')) } } }),
     azurerm_network_interface_security_group_association: a => ({ patch: { target: a('network_interface_id'), key: 'networkSecurityGroup', value: { id: a('network_security_group_id') } } }),
     azurerm_linux_virtual_machine: (a, b, n) => ({ rec: { type: AZ.vm, name: n, props: { networkProfile: { networkInterfaces: [].concat(def(a('network_interface_ids')) || []).map(id => ({ id })) } } } }),
-    azurerm_firewall: (a, b, n) => ({ rec: { type: AZ.fw, name: n, sku: { tier: def(a('sku_tier')) }, props: { ipConfigurations: ipcfg(b), firewallPolicy: def(a('firewall_policy_id')) ? { id: a('firewall_policy_id') } : null } } }),
-    azurerm_firewall_policy: (a, b, n) => ({ rec: { type: AZ.fwpol, name: n, props: { threatIntelMode: def(a('threat_intelligence_mode')) } } }),
+    azurerm_firewall: (a, b, n) => ({ rec: { type: AZ.fw, name: n, sku: { tier: def(a('sku_tier')) }, props: { ipConfigurations: ipcfg(b), firewallPolicy: def(a('firewall_policy_id')) ? { id: a('firewall_policy_id') } : null, virtualHub: idObj(b('virtual_hub')[0]?.('virtual_hub_id')) } } }),
+    azurerm_firewall_policy: (a, b, n) => ({ rec: { type: AZ.fwpol, name: n, props: { threatIntelMode: def(a('threat_intelligence_mode')), basePolicy: idObj(a('base_policy_id')), intrusionDetection: { mode: b('intrusion_detection')[0]?.('mode') } } } }),
     azurerm_bastion_host: (a, b, n) => ({ rec: { type: AZ.bas, name: n, sku: { name: def(a('sku')) }, props: { ipConfigurations: ipcfg(b) } } }),
     azurerm_virtual_network_gateway: (a, b, n) => ({ rec: { type: AZ.vng, name: n, sku: { name: def(a('sku')) }, props: { gatewayType: def(a('type')), vpnType: def(a('vpn_type')), activeActive: def(a('active_active')),
       enableBgp: def(a('bgp_enabled')) ?? def(a('enable_bgp')), bgpSettings: b('bgp_settings')[0] ? { asn: def(b('bgp_settings')[0]('asn')) } : null, ipConfigurations: ipcfg(b) } } }),
@@ -760,12 +775,114 @@
       sgs: [].concat(def(a('vpc_security_group_ids')) || []), sourceDestCheck: def(a('source_dest_check')) } } }),
     aws_security_group: (a, b, n, l) => ({ rec: { type: 'aws_security_group', name: typeof a('name') === 'string' ? a('name') : awsName(a, l), props: { rules: sgRules(a, b) } } }),
     aws_internet_gateway: (a, b, n, l) => ({ rec: { type: 'aws_internet_gateway', name: awsName(a, l) }, patch: { target: a('vpc_id'), key: 'igw', value: true } }),
-    aws_vpn_gateway: (a, b, n, l) => ({ rec: { type: 'aws_vpn_gateway', name: awsName(a, l) }, patch: { target: a('vpc_id'), key: 'vgw', value: true } }),
+    aws_vpn_gateway: (a, b, n, l) => ({ rec: { type: 'aws_vpn_gateway', name: awsName(a, l), props: { vpc: a('vpc_id') } }, patch: { target: a('vpc_id'), key: 'vgw', value: true } }),
     aws_nat_gateway: (a, b, n, l) => ({ rec: { type: 'aws_nat_gateway', name: awsName(a, l), props: { subnet: a('subnet_id'), connectivity: def(a('connectivity_type')) } } }),
     aws_route_table: (a, b, n, l) => ({ rec: { type: 'aws_route_table', name: awsName(a, l), props: { propagate: [].concat(def(a('propagating_vgws')) || []).length > 0,
-      routes: b('route').map(r => ({ cidr: r('cidr_block'), gw: r('gateway_id'), nat: r('nat_gateway_id'), pcx: r('vpc_peering_connection_id') })) } } }),
+      routes: b('route').map(r => ({ cidr: r('cidr_block'), gw: r('gateway_id'), nat: r('nat_gateway_id'), pcx: r('vpc_peering_connection_id'), tgw: r('transit_gateway_id'), vpce: r('vpc_endpoint_id') })) } } }),
     aws_route_table_association: a => ({ patch: { target: a('subnet_id'), key: 'routeTable', value: a('route_table_id') } }),
+    aws_route: a => ({ patch: { target: a('route_table_id'), push: 'routes', value: { cidr: a('destination_cidr_block'), gw: a('gateway_id'), nat: a('nat_gateway_id'), pcx: a('vpc_peering_connection_id'), tgw: a('transit_gateway_id'), vpce: a('vpc_endpoint_id') } } }),
+    aws_security_group_rule: a => ({ patch: { target: a('security_group_id'), push: 'rules', value: { dir: a('type') === 'egress' ? 'Outbound' : 'Inbound', proto: a('protocol'), from: a('from_port'), to: a('to_port'),
+      cidrs: ids(a('cidr_blocks')), sgs: ids(a('source_security_group_id')), self: a('self') === true, description: def(a('description')) || '' } } }),
+    aws_vpc_security_group_ingress_rule: a => ({ patch: { target: a('security_group_id'), push: 'rules', value: { dir: 'Inbound', proto: a('ip_protocol'), from: a('from_port'), to: a('to_port'), cidrs: ids(a('cidr_ipv4')), sgs: ids(a('referenced_security_group_id')), self: false, description: def(a('description')) || '' } } }),
+    aws_vpc_security_group_egress_rule: a => ({ patch: { target: a('security_group_id'), push: 'rules', value: { dir: 'Outbound', proto: a('ip_protocol'), from: a('from_port'), to: a('to_port'), cidrs: ids(a('cidr_ipv4')), sgs: ids(a('referenced_security_group_id')), self: false, description: def(a('description')) || '' } } }),
+    aws_vpc_peering_connection: (a, b, n, l) => ({ rec: { type: 'aws_vpc_peering_connection', name: awsName(a, l), props: { from: a('vpc_id'), to: a('peer_vpc_id') } } }),
+    aws_ec2_transit_gateway: (a, b, n, l) => ({ rec: { type: 'aws_ec2_transit_gateway', name: awsName(a, l), props: { asn: def(a('amazon_side_asn')), defAssoc: a('default_route_table_association') !== 'disable', defProp: a('default_route_table_propagation') !== 'disable' } } }),
+    aws_ec2_transit_gateway_route_table: (a, b, n, l) => ({ rec: { type: 'aws_ec2_transit_gateway_route_table', name: awsName(a, l), props: { tgw: a('transit_gateway_id'), routes: [] } } }),
+    aws_ec2_transit_gateway_route: a => ({ patch: { target: a('transit_gateway_route_table_id'), push: 'routes', value: { cidr: a('destination_cidr_block'), att: a('transit_gateway_attachment_id'), blackhole: a('blackhole') === true } } }),
+    aws_ec2_transit_gateway_vpc_attachment: (a, b, n, l) => ({ rec: { type: 'aws_ec2_transit_gateway_vpc_attachment', name: awsName(a, l), props: { tgw: a('transit_gateway_id'), vpc: a('vpc_id'), subnets: ids(a('subnet_ids')),
+      defAssoc: a('transit_gateway_default_route_table_association') !== false, defProp: a('transit_gateway_default_route_table_propagation') !== false, propagateTo: [] } } }),
+    aws_ec2_transit_gateway_route_table_association: a => ({ patch: { target: a('transit_gateway_attachment_id'), key: 'routeTable', value: a('transit_gateway_route_table_id') } }),
+    aws_ec2_transit_gateway_route_table_propagation: a => ({ patch: { target: a('transit_gateway_attachment_id'), push: 'propagateTo', value: a('transit_gateway_route_table_id') } }),
+    aws_customer_gateway: (a, b, n, l) => ({ rec: { type: 'aws_customer_gateway', name: awsName(a, l), props: { ip: a('ip_address') } } }),
+    aws_vpn_connection: (a, b, n, l) => ({ rec: { type: 'aws_vpn_connection', name: awsName(a, l), props: { cgw: a('customer_gateway_id'), vgw: a('vpn_gateway_id'), tgw: a('transit_gateway_id'), staticOnly: a('static_routes_only') === true, routes: [] } } }),
+    aws_vpn_connection_route: a => ({ patch: { target: a('vpn_connection_id'), push: 'routes', value: a('destination_cidr_block') } }),
+    aws_dx_gateway: (a, b, n) => ({ rec: { type: 'aws_dx_gateway', name: n, props: { asn: def(a('amazon_side_asn')) } } }),
+    aws_dx_gateway_association: (a, b, n) => ({ rec: { type: 'aws_dx_gateway_association', name: n, props: { dxgw: a('dx_gateway_id'), gw: a('associated_gateway_id'), allowed: ids(a('allowed_prefixes')) } } }),
+    aws_dx_private_virtual_interface: (a, b, n) => ({ rec: { type: 'aws_dx_vif', name: n } }),
+    aws_route53_zone: (a, b, n) => ({ rec: { type: 'aws_route53_zone', name: n, props: { zone: n, vpcs: b('vpc').map(v => v('vpc_id')), records: [] } } }),
+    aws_route53_zone_association: a => ({ patch: { target: a('zone_id'), push: 'vpcs', value: a('vpc_id') } }),
+    aws_route53_record: a => ({ patch: { target: a('zone_id'), push: 'records', value: { name: a('name'), type: a('type'), records: ids(a('records')) } } }),
+    aws_route53_resolver_endpoint: (a, b, n, l) => ({ rec: { type: 'aws_route53_resolver_endpoint', name: typeof a('name') === 'string' ? a('name') : awsName(a, l), props: { direction: a('direction'), ips: b('ip_address').map(x => ({ subnet: x('subnet_id'), ip: def(x('ip')) })) } } }),
+    aws_route53_resolver_rule: (a, b, n) => ({ rec: { type: 'aws_route53_resolver_rule', name: n, props: { domain: a('domain_name'), endpoint: a('resolver_endpoint_id'), targets: b('target_ip').map(x => x('ip')), vpcs: [] } } }),
+    aws_route53_resolver_rule_association: a => ({ patch: { target: a('resolver_rule_id'), push: 'vpcs', value: a('vpc_id') } }),
+    aws_vpc_endpoint: (a, b, n, l) => ({ rec: { type: 'aws_vpc_endpoint', name: awsName(a, l), props: { vpc: a('vpc_id'), service: a('service_name'), kind: def(a('vpc_endpoint_type')), rts: ids(a('route_table_ids')),
+      subnets: ids(a('subnet_ids')), sgs: ids(a('security_group_ids')), privateDns: def(a('private_dns_enabled')) } } }),
+    aws_vpc_endpoint_route_table_association: a => ({ patch: { target: a('vpc_endpoint_id'), push: 'rts', value: a('route_table_id') } }),
+    // Azure: load balancing, application delivery and security groups
+    azurerm_application_security_group: (a, b, n) => ({ rec: { type: AZ.asg, name: n } }),
+    azurerm_network_interface_application_security_group_association: a => ({ patch: { target: a('network_interface_id'), push: '$asgs', value: a('application_security_group_id') } }),
+    azurerm_lb: (a, b, n) => ({ rec: { type: AZ.lb, name: n, sku: { name: def(a('sku')), tier: def(a('sku_tier')) }, props: { frontendIPConfigurations: b('frontend_ip_configuration').map(f => ({ name: f('name'), properties: {
+      subnet: idObj(f('subnet_id')), privateIPAddress: def(f('private_ip_address')), publicIPAddress: idObj(f('public_ip_address_id')), gatewayLoadBalancer: idObj(f('gateway_load_balancer_frontend_ip_configuration_id')) } })) } } }),
+    azurerm_lb_backend_address_pool: (a, b, n) => ({ rec: { type: AZ.lb + '/backendAddressPools', name: `${pn(a('loadbalancer_id'))}/${n}` } }),
+    azurerm_lb_probe: (a, b, n) => ({ rec: { type: AZ.lb + '/probes', name: `${pn(a('loadbalancer_id'))}/${n}`, props: { port: a('port') } } }),
+    azurerm_lb_rule: (a, b, n) => ({ rec: { type: AZ.lb + '/loadBalancingRules', name: `${pn(a('loadbalancer_id'))}/${n}`, props: { protocol: a('protocol'), frontendPort: a('frontend_port'), backendPort: a('backend_port'), probe: idObj(a('probe_id')) } } }),
+    azurerm_lb_outbound_rule: (a, b, n) => ({ rec: { type: AZ.lb + '/outboundRules', name: `${pn(a('loadbalancer_id'))}/${n}` } }),
+    azurerm_network_interface_backend_address_pool_association: a => ({ patch: { target: a('network_interface_id'), push: '$lbPools', value: a('backend_address_pool_id') } }),
+    azurerm_network_interface_application_gateway_backend_address_pool_association: a => ({ patch: { target: a('network_interface_id'), push: '$agPools', value: a('backend_address_pool_id') } }),
+    azurerm_application_gateway: (a, b, n) => ({ rec: { type: AZ.appgw, name: n, props: {
+      sku: { name: b('sku')[0]?.('name') }, firewallPolicy: idObj(a('firewall_policy_id')),
+      gatewayIPConfigurations: b('gateway_ip_configuration').map(g => ({ name: g('name'), properties: { subnet: idObj(g('subnet_id')) } })),
+      frontendIPConfigurations: b('frontend_ip_configuration').map(f => ({ name: f('name'), properties: { publicIPAddress: idObj(f('public_ip_address_id')), privateIPAddress: def(f('private_ip_address')) } })),
+      frontendPorts: b('frontend_port').map(f => ({ name: f('name'), properties: { port: f('port') } })),
+      httpListeners: b('http_listener').map(l => ({ name: l('name'), properties: { frontendPort: { id: l('frontend_port_name') }, protocol: l('protocol'), hostName: def(l('host_name')), hostNames: def(l('host_names')) } })),
+      backendAddressPools: b('backend_address_pool').map(x => ({ name: x('name'), properties: { backendAddresses: [...ids(x('ip_addresses')).map(ipAddress => ({ ipAddress })), ...ids(x('fqdns')).map(fqdn => ({ fqdn }))] } })),
+      backendHttpSettingsCollection: b('backend_http_settings').map(x => ({ name: x('name'), properties: { port: x('port') } })),
+      requestRoutingRules: b('request_routing_rule').map(x => ({ name: x('name'), properties: { priority: def(x('priority')), httpListener: { id: x('http_listener_name') },
+        backendAddressPool: idObj(x('backend_address_pool_name')), backendHttpSettings: idObj(x('backend_http_settings_name')), urlPathMap: idObj(x('url_path_map_name')) } })),
+      urlPathMaps: b('url_path_map').map(m => ({ name: m('name'), properties: { defaultBackendAddressPool: idObj(m('default_backend_address_pool_name')), defaultBackendHttpSettings: idObj(m('default_backend_http_settings_name')),
+        pathRules: m.blocksOf('path_rule').map(r => ({ name: r('name'), properties: { paths: r('paths'), backendAddressPool: idObj(r('backend_address_pool_name')), backendHttpSettings: idObj(r('backend_http_settings_name')) } })) } })),
+    } } }),
+    azurerm_web_application_firewall_policy: (a, b, n) => ({ rec: { type: AZ.wafag, name: n, props: {
+      policySettings: { mode: b('policy_settings')[0]?.('mode') ?? 'Prevention' }, managedRules: { managedRuleSets: (b('managed_rules')[0]?.blocksOf('managed_rule_set') || []).map(() => ({})),
+        exclusions: (b('managed_rules')[0]?.blocksOf('exclusion') || []).map(e => ({ matchVariable: e('match_variable'), selector: e('selector') })) },
+      customRules: b('custom_rules').map(c => ({ name: c('name'), priority: c('priority'), action: c('action'), matchConditions: c.blocksOf('match_conditions').map(m => ({
+        matchVariables: m.blocksOf('match_variables').map(v => ({ variableName: v('variable_name'), selector: def(v('selector')) })), matchValues: m('match_values') })) })) } } }),
+    azurerm_cdn_frontdoor_firewall_policy: (a, b, n) => ({ rec: { type: AZ.waffd, name: n, props: { policySettings: { mode: a('mode') }, managedRules: { managedRuleSets: b('managed_rule').map(() => ({})) },
+      customRules: { rules: b('custom_rule').map(c => ({ name: c('name'), priority: c('priority'), action: c('action'), matchConditions: c.blocksOf('match_condition').map(m => ({ matchVariable: m('match_variable'), selector: def(m('selector')), matchValue: m('match_values') })) })) } } } }),
+    azurerm_cdn_frontdoor_profile: (a, b, n) => ({ rec: { type: AZ.afd, name: n, sku: { name: a('sku_name') } } }),
+    azurerm_cdn_frontdoor_endpoint: (a, b, n) => ({ rec: { type: AZ.afd + '/afdEndpoints', name: `${pn(a('cdn_frontdoor_profile_id'))}/${n}` } }),
+    azurerm_cdn_frontdoor_origin_group: (a, b, n) => ({ rec: { type: AZ.afd + '/originGroups', name: `${pn(a('cdn_frontdoor_profile_id'))}/${n}` } }),
+    azurerm_cdn_frontdoor_origin: (a, b, n) => ({ rec: { type: AZ.afd + '/originGroups/origins', name: `${pn(a('cdn_frontdoor_origin_group_id'))}/${n}`, props: { hostName: a('host_name'), priority: def(a('priority')), weight: def(a('weight')),
+      enabledState: a('enabled') === false ? 'Disabled' : 'Enabled', sharedPrivateLinkResource: b('private_link').length ? {} : undefined } } }),
+    azurerm_cdn_frontdoor_route: (a, b, n) => ({ rec: { type: AZ.afd + '/afdEndpoints/routes', name: `${pn(a('cdn_frontdoor_endpoint_id'))}/${n}`, props: { originGroup: idObj(a('cdn_frontdoor_origin_group_id')),
+      patternsToMatch: a('patterns_to_match'), forwardingProtocol: def(a('forwarding_protocol')) } } }),
+    azurerm_cdn_frontdoor_security_policy: (a, b, n) => ({ rec: { type: AZ.afd + '/securityPolicies', name: `${pn(a('cdn_frontdoor_profile_id'))}/${n}`,
+      props: { parameters: { wafPolicy: idObj(b('security_policies')[0]?.blocksOf('firewall')[0]?.('cdn_frontdoor_firewall_policy_id')) } } } }),
+    azurerm_traffic_manager_profile: (a, b, n) => ({ rec: { type: AZ.tm, name: n, props: { trafficRoutingMethod: a('traffic_routing_method'), dnsConfig: { relativeName: b('dns_config')[0]?.('relative_name') } } } }),
+    azurerm_traffic_manager_external_endpoint: (a, b, n) => ({ rec: { type: AZ.tm + '/externalEndpoints', name: `${pn(a('profile_id'))}/${n}`, props: { target: a('target'), priority: def(a('priority')), weight: def(a('weight')),
+      endpointLocation: def(a('endpoint_location')), endpointStatus: a('enabled') === false ? 'Disabled' : 'Enabled' } } }),
+    azurerm_traffic_manager_azure_endpoint: (a, b, n) => ({ rec: { type: AZ.tm + '/azureEndpoints', name: `${pn(a('profile_id'))}/${n}`, props: { targetResourceId: a('target_resource_id'), priority: def(a('priority')), weight: def(a('weight')),
+      endpointStatus: a('enabled') === false ? 'Disabled' : 'Enabled' } } }),
+    // Azure: hybrid connectivity, Virtual WAN, DNS, Private Link and firewall rules
+    azurerm_local_network_gateway: (a, b, n) => ({ rec: { type: AZ.lng, name: n, props: { gatewayIpAddress: def(a('gateway_address')), fqdn: def(a('gateway_fqdn')), localNetworkAddressSpace: { addressPrefixes: ids(a('address_space')) } } } }),
+    azurerm_virtual_network_gateway_connection: (a, b, n) => ({ rec: { type: AZ.conn, name: n, props: { connectionType: a('type'), virtualNetworkGateway1: idObj(a('virtual_network_gateway_id')),
+      localNetworkGateway2: idObj(a('local_network_gateway_id')), peer: idObj(a('express_route_circuit_id')), enableBgp: def(a('bgp_enabled')) ?? def(a('enable_bgp')),
+      expressRouteGatewayBypass: def(a('express_route_gateway_bypass')), ipsecPolicies: b('ipsec_policy').map(q => ({ ipsecEncryption: q('ipsec_encryption'), ipsecIntegrity: q('ipsec_integrity'), dhGroup: q('dh_group') })) } } }),
+    azurerm_express_route_circuit: (a, b, n) => ({ rec: { type: AZ.erc, name: n, sku: { tier: b('sku')[0]?.('tier') }, props: { serviceProviderProperties: { bandwidthInMbps: a('bandwidth_in_mbps') } } } }),
+    azurerm_express_route_circuit_peering: (a, b, n) => ({ rec: { type: AZ.erc + '/peerings', name: `${a('express_route_circuit_name')}/${a('peering_type')}`, props: { peeringType: a('peering_type'), routeFilter: idObj(a('route_filter_id')) } } }),
+    azurerm_virtual_wan: (a, b, n) => ({ rec: { type: AZ.vwan, name: n } }),
+    azurerm_virtual_hub: (a, b, n) => ({ rec: { type: AZ.vhub, name: n, location: a('location'), props: { addressPrefix: a('address_prefix'), sku: def(a('sku')), virtualWan: idObj(a('virtual_wan_id')) } } }),
+    azurerm_virtual_hub_connection: (a, b, n) => ({ rec: { type: AZ.vhub + '/hubVirtualNetworkConnections', name: `${pn(a('virtual_hub_id'))}/${n}`, props: { remoteVirtualNetwork: idObj(a('remote_virtual_network_id')) } } }),
+    azurerm_virtual_hub_routing_intent: (a, b, n) => ({ rec: { type: AZ.vhub + '/routingIntent', name: `${pn(a('virtual_hub_id'))}/${n}`, props: { routingPolicies: b('routing_policy').map(r => ({ destinations: ids(r('destinations')) })) } } }),
+    azurerm_route_server: (a, b, n) => ({ rec: { type: AZ.vhub, name: n, props: { subnetId: a('subnet_id'), allowBranchToBranchTraffic: def(a('branch_to_branch_traffic_enabled')) } } }),
+    azurerm_route_server_bgp_connection: (a, b, n) => ({ rec: { type: AZ.vhub + '/bgpConnections', name: `${pn(a('route_server_id'))}/${n}`, props: { peerIp: a('peer_ip') } } }),
+    azurerm_private_dns_resolver: (a, b, n) => ({ rec: { type: AZ.resolver, name: n } }),
+    azurerm_private_dns_resolver_inbound_endpoint: (a, b, n) => ({ rec: { type: AZ.resolver + '/inboundEndpoints', name: `${pn(a('private_dns_resolver_id'))}/${n}`,
+      props: { ipConfigurations: b('ip_configurations').map(c => ({ subnet: idObj(c('subnet_id')), privateIpAddress: def(c('private_ip_address')) })) } } }),
+    azurerm_private_dns_resolver_outbound_endpoint: (a, b, n) => ({ rec: { type: AZ.resolver + '/outboundEndpoints', name: `${pn(a('private_dns_resolver_id'))}/${n}`, props: { subnet: idObj(a('subnet_id')) } } }),
+    azurerm_private_dns_resolver_dns_forwarding_ruleset: (a, b, n) => ({ rec: { type: AZ.ruleset, name: n, props: { dnsResolverOutboundEndpoints: ids(a('private_dns_resolver_outbound_endpoint_ids')).map(id => ({ id })) } } }),
+    azurerm_private_dns_resolver_forwarding_rule: (a, b, n) => ({ rec: { type: AZ.ruleset + '/forwardingRules', name: `${pn(a('dns_forwarding_ruleset_id'))}/${n}`,
+      props: { domainName: a('domain_name'), targetDnsServers: b('target_dns_servers').map(t => ({ ipAddress: t('ip_address') })) } } }),
+    azurerm_private_dns_resolver_virtual_network_link: (a, b, n) => ({ rec: { type: AZ.ruleset + '/virtualNetworkLinks', name: `${pn(a('dns_forwarding_ruleset_id'))}/${n}`, props: { virtualNetwork: idObj(a('virtual_network_id')) } } }),
+    azurerm_private_link_service: (a, b, n) => ({ rec: { type: AZ.pls, name: n, props: { ipConfigurations: b('nat_ip_configuration').map(c => ({ properties: { subnet: idObj(c('subnet_id')), privateIPAddress: def(c('private_ip_address')) } })),
+      loadBalancerFrontendIpConfigurations: ids(a('load_balancer_frontend_ip_configuration_ids')).map(id => ({ id })) } } }),
+    azurerm_firewall_policy_rule_collection_group: (a, b, n) => ({ rec: { type: AZ.fwpol + '/ruleCollectionGroups', name: `${pn(a('firewall_policy_id'))}/${n}`, props: { priority: a('priority'), ruleCollections: [
+      ...tfRuleset(b, 'nat_rule_collection', r => ({ ruleType: 'NatRule', name: r('name'), ipProtocols: r('protocols'), sourceAddresses: r('source_addresses'), destinationPorts: r('destination_ports'), translatedAddress: r('translated_address'), translatedPort: r('translated_port') })),
+      ...tfRuleset(b, 'network_rule_collection', r => ({ ruleType: 'NetworkRule', name: r('name'), ipProtocols: r('protocols'), sourceAddresses: r('source_addresses'), destinationAddresses: r('destination_addresses'), destinationFqdns: r('destination_fqdns'), destinationPorts: r('destination_ports') })),
+      ...tfRuleset(b, 'application_rule_collection', r => ({ ruleType: 'ApplicationRule', name: r('name'), sourceAddresses: r('source_addresses'), targetFqdns: r('destination_fqdns'), protocols: r.blocksOf('protocols').map(q => ({ protocolType: q('type'), port: q('port') })) })),
+    ] } } }),
   });
+  TF.aws_dx_transit_virtual_interface = TF.aws_dx_private_virtual_interface;
   TF.azurerm_windows_virtual_machine = TF.azurerm_virtual_machine = TF.azurerm_linux_virtual_machine;
   TF.azurerm_windows_web_app = TF.azurerm_linux_web_app;
   TF.azurerm_sql_server = TF.azurerm_mssql_server;
@@ -806,7 +923,8 @@
           case 'format': { let i = 1; return typeof a[0] === 'string' ? a[0].replace(/%[sd%]/g, m => (m === '%%' ? '%' : String(a[i++]))) : U(name); }
           case 'join': return typeof a[0] === 'string' && Array.isArray(a[1]) ? a[1].join(a[0]) : U(name);
           case 'concat': return a.every(Array.isArray) ? a.flat() : U(name);
-          case 'tolist': case 'toset': return Array.isArray(a[0]) ? [...a[0]] : U(name);
+          case 'tolist': case 'toset': return a[0] instanceof H ? a[0] : Array.isArray(a[0]) ? [...a[0]] : U(name);
+          case 'one': return a[0] instanceof H ? a[0] : Array.isArray(a[0]) && a[0].length <= 1 ? a[0][0] ?? null : U(name);
           case 'tostring': return prim(a[0]) ? String(a[0]) : U(name);
           case 'tonumber': return Number.isFinite(Number(a[0])) ? Number(a[0]) : U(name);
           case 'element': return Array.isArray(a[0]) && Number.isInteger(a[1]) && a[0].length ? a[0][a[1] % a[0].length] : U(name);
@@ -831,15 +949,24 @@
           case 'type': { const b = res.get(`${h.t}.${name}`); return b ? new H({ kind: 'res', b }) : U(`${h.t}.${name}`); }
           case 'res': {
             const t = translate(h.b);
-            if (name === 'id') return t?.rec ? new IRef(t.rec.type, t.rec.name) : U(`${h.b.labels.join('.')}.id`);
+            if (t?.rec && h.b.labels[0] === 'aws_ec2_transit_gateway' && /^(association|propagation)_default_route_table_id$/.test(name)) return new IRef('aws_tgw_default_rt', t.rec.name);
+            // id, and computed IDs that the block does not set (aws_route53_zone.x.zone_id, .arn), refer to the resource
+            if (name === 'id' || (!h.b.attrs.has(name) && /(^|_)id$|^arn$/.test(name))) return t?.rec ? new IRef(t.rec.type, t.rec.name) : U(`${h.b.labels.join('.')}.${name}`);
             if (name === 'name' && t?.rec) return t.rec.name.split('/').at(-1);
+            if (t?.rec && h.b.blocks.some(x => x.type === name)) return new H({ kind: 'blk', b: h.b, block: name, rec: t.rec }); // azurerm_lb.x.frontend_ip_configuration[0].id
             const e = h.b.attrs.get(name);
             return e ? ev(e, cx) : U(`${h.b.labels.join('.')}.${name}`);
+          }
+          case 'blk': { // the ID of a nested block: "<parent>/<block name attribute>"
+            if (name !== 'id') return U(`${h.block}.${name}`);
+            const bl = h.b.blocks.filter(x => x.type === h.block)[typeof h.i === 'number' ? h.i : 0], nm = bl?.attrs.get('name');
+            const v = nm ? ev(nm, cx) : undefined;
+            return typeof v === 'string' ? new IRef(`${h.rec.type}/${h.block}`, `${h.rec.name}/${v}`) : new IRef(h.rec.type, h.rec.name);
           }
           default: return U(name);
         }
       },
-      hindex: h => h, // count and for_each instances: the importer makes one item
+      hindex: (h, i) => (h.kind === 'blk' ? new H({ ...h, i }) : h), // count and for_each instances: the importer makes one item
     };
     function first(b) { // count and for_each: the values of the first instance, which is the one the importer makes
       const binds = [];
@@ -883,12 +1010,20 @@
     vnet: AZ.vnet, subnet: AZ.vnet + '/subnets', peer: AZ.vnet + '/virtualNetworkPeerings', nsg: AZ.nsg, rule: AZ.nsg + '/securityRules', rt: AZ.rt, route: AZ.rt + '/routes',
     nat: AZ.nat, pip: AZ.pip, nic: AZ.nic, vm: AZ.vm, fw: AZ.fw, fwpol: AZ.fwpol, bas: AZ.bas, vng: AZ.vng, pe: AZ.pe, pezg: AZ.pe + '/privateDnsZoneGroups',
     pdz: AZ.pdz, pdzlink: AZ.pdz + '/virtualNetworkLinks', pdza: AZ.pdz + '/A', sa: AZ.sa, sql: AZ.sql, kv: AZ.kv, site: AZ.site,
+    lb: AZ.lb, appgw: AZ.appgw, asg: AZ.asg, wafag: AZ.wafag, waffd: AZ.waffd, afd: AZ.afd, tm: AZ.tm, lng: AZ.lng, conn: AZ.conn, erc: AZ.erc, vhub: AZ.vhub,
+    resolver: AZ.resolver, ruleset: AZ.ruleset, pls: AZ.pls,
   }).map(([k, v]) => [k, v.toLowerCase()]));
   const PAAS = nproto({ [T.sa]: ['Storage', 'blob.core.windows.net'], [T.sql]: ['SQL', 'database.windows.net'], [T.kv]: ['KeyVault', 'vault.azure.net'], [T.site]: ['AppService', 'azurewebsites.net'] });
   const CANVAS = nproto({ [T.vnet]: 'vnet', [T.subnet]: 'subnet', [T.nsg]: 'nsg', [T.rt]: 'routeTable', [T.nat]: 'natGateway', [T.fwpol]: 'firewallPolicy', [T.pdz]: 'privateDnsZone',
-    [T.sa]: 'paas', [T.sql]: 'paas', [T.kv]: 'paas', [T.site]: 'paas', aws_vpc: 'vpc', aws_subnet: 'subnet', aws_security_group: 'securityGroup', aws_route_table: 'awsRouteTable', aws_nat_gateway: 'natGw' });
+    [T.sa]: 'paas', [T.sql]: 'paas', [T.kv]: 'paas', [T.site]: 'paas', aws_vpc: 'vpc', aws_subnet: 'subnet', aws_security_group: 'securityGroup', aws_route_table: 'awsRouteTable', aws_nat_gateway: 'natGw',
+    [T.lb]: 'lb', [T.appgw]: 'appgw', [T.asg]: 'asg', [T.wafag]: 'wafPolicy', [T.waffd]: 'wafPolicy', [T.afd]: 'frontDoor', [T.tm]: 'trafficManager', [T.lng]: 'onprem',
+    [T.erc]: 'erCircuit', [T.vhub]: 'vwanHub', [T.resolver]: 'dnsResolver', [T.pls]: 'pls',
+    aws_vpc_peering_connection: 'vpcPeering', aws_ec2_transit_gateway: 'tgw', aws_ec2_transit_gateway_route_table: 'tgwRouteTable', aws_ec2_transit_gateway_vpc_attachment: 'tgwAttachment',
+    aws_customer_gateway: 'onprem', aws_vpn_connection: 'awsVpnConnection', aws_dx_gateway: 'dxGateway', aws_route53_zone: 'privateHostedZone', aws_route53_resolver_rule: 'r53Rule' });
+  // Types that the mapper reads but that are not in CANVAS (they are found through other records, or make items of several kinds).
+  const READ = new Set([T.peer, T.vm, T.fw, T.bas, T.vng, T.pe, T.conn, T.ruleset, 'aws_instance', 'aws_dx_gateway_association', 'aws_route53_resolver_endpoint', 'aws_vpc_endpoint', 'aws_dx_vif']);
   // Known types that have no item on the canvas: no warning, only a note.
-  const NOT_DRAWN = /^(microsoft\.resources\/|microsoft\.web\/serverfarms|microsoft\.network\/(publicipaddresses|networkinterfaces)$|microsoft\.sql\/servers\/|microsoft\.storage\/storageaccounts\/|microsoft\.keyvault\/vaults\/|microsoft\.operationalinsights\/|microsoft\.securityinsights\/|microsoft\.insights\/|microsoft\.authorization\/|microsoft\.managedidentity\/|microsoft\.web\/sites\/|aws_internet_gateway$|aws_vpn_gateway$|azurerm_(resource_group|service_plan|mssql_database|log_analytics_workspace|sentinel_\w+|monitor_\w+|role_\w+|user_assigned_identity|key_vault_\w+|storage_(container|blob|share|queue|table)\w*|application_insights|public_ip)$)/;
+  const NOT_DRAWN = /^(microsoft\.resources\/|microsoft\.web\/serverfarms|microsoft\.network\/(publicipaddresses|networkinterfaces)$|microsoft\.sql\/servers\/|microsoft\.storage\/storageaccounts\/|microsoft\.keyvault\/vaults\/|microsoft\.operationalinsights\/|microsoft\.securityinsights\/|microsoft\.insights\/|microsoft\.authorization\/|microsoft\.managedidentity\/|microsoft\.web\/sites\/|aws_internet_gateway$|aws_vpn_gateway$|microsoft\.network\/virtualwans$|azurerm_virtual_wan$|azurerm_(resource_group|service_plan|mssql_database|log_analytics_workspace|sentinel_\w+|monitor_\w+|role_\w+|user_assigned_identity|key_vault_\w+|storage_(container|blob|share|queue|table)\w*|application_insights|public_ip)$)/;
   const key = (type, name) => `${lc(type)}|${lc(name)}`;
   const last = n => String(n).split('/').at(-1);
   const str = v => (typeof v === 'string' ? v : '');
@@ -908,11 +1043,20 @@
     }
     const byType = t => [...recs.values()].filter(r => r.t === t);
     const parentRec = (r, t) => recs.get(key(t, r.name.split('/').slice(0, -1).join('/')));
-    for (const [t, pt, k] of [[T.rule, T.nsg, 'securityRules'], [T.route, T.rt, 'routes'], [T.pdzlink, T.pdz, 'virtualNetworkLinks'], [T.pdza, T.pdz, 'aRecords'], [T.pezg, T.pe, 'zoneGroups']])
-      for (const r of byType(t)) { const p = parentRec(r, pt); if (p) (p.props['$' + k] ||= []).push(r); else note(`${last(r.name)} (${r.type}) has no parent in the file. It was not imported.`); }
+    // Child resources (rules, routes, probes, origins, endpoints...) go into their parent as props.$<child type>, the same shape as inline children.
+    for (const r of [...recs.values()]) {
+      const seg = r.t.split('/');
+      if (seg.length < 3) continue;
+      const pt = seg.slice(0, -1).join('/'), p = parentRec(r, pt);
+      if (p) { (p.props['$' + seg.at(-1)] ||= []).push(r); r.folded = true; }
+      else if ((CANVAS[pt] || READ.has(pt)) && r.t !== T.subnet && r.t !== T.peer) note(`${last(r.name)} (${r.type}) has no parent in the file. It was not imported.`);
+    }
     for (const p of parsed.patches) {
-      const ref = asRef(p.target), r = ref && recs.get(key(ref.type, ref.name));
-      if (r) r.props[p.key] = p.value; else note(`An association to ${ref ? last(ref.name) : 'an unknown resource'} was skipped: that resource is not in the file.`);
+      let ref = asRef(p.target);
+      if (ref?.type === 'aws_tgw_default_rt' && p.push === 'routes') ref = new IRef('aws_ec2_transit_gateway', ref.name), p.push = '$defaultRoutes'; // a route in the default table
+      const r = ref && recs.get(key(ref.type, ref.name));
+      if (!r) { note(`An association to ${ref ? last(ref.name) : 'an unknown resource'} was skipped: that resource is not in the file.`); continue; }
+      if (p.push) (r.props[p.push] = Array.isArray(r.props[p.push]) ? r.props[p.push] : []).push(p.value); else r.props[p.key] = p.value;
     }
     // Find the item for a reference: first the items made from this file, then the canvas (by name).
     const find = v => {
@@ -920,6 +1064,7 @@
       if (!ref) return null;
       const t = lc(ref.type), k = key(t, ref.name);
       if (made.has(k)) return made.get(k);
+      if (t === 'aws_tgw_default_rt') { const tg = recs.get(key('aws_ec2_transit_gateway', ref.name)); return tg ? defaultRt(tg) : null; }
       const ct = CANVAS[t], seg = ref.name.split('/'), nm = lc(seg.at(-1));
       if (!ct) return null;
       return topo.items.find(i => i.type === ct && lc(i.name) === nm && (ct !== 'subnet' || seg.length < 2 || lc(topo.items.find(p => p.id === i.parent)?.name) === lc(seg.at(-2)))
@@ -953,6 +1098,40 @@
     const opt = (v, options) => (options.includes(v) ? v : undefined);
     const upProto = p => (typeof p === 'string' ? (p === '*' ? '*' : p.toUpperCase()) : '*');
     const joinList = (one, many, dflt) => (typeof one === 'string' ? one : list(many).length ? list(many).join(', ') : dflt);
+    const arr = v => (Array.isArray(v) ? v : []);
+    const P = x => (isObj(x?.properties) ? x.properties : obj());
+    const kidsP = (p, k) => (isObj(p) ? [...arr(p[k]).filter(isObj), ...(p['$' + lc(k)] || []).map(c => ({ name: last(c.name), properties: c.props }))] : []);
+    const kids = (r, k) => kidsP(r?.props, k);
+    const lastOf = v => { const r = asRef(v); return r ? last(r.name) : typeof v === 'string' ? last(v) : ''; };
+    const lbOf = v => { const r = asRef(v); return r ? new IRef(AZ.lb, r.name.split('/')[0]) : null; }; // a frontend or pool ID -> its load balancer
+    const num = v => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : undefined);
+    // Shared keys are secrets: they are never copied from a file. Both ends of a tunnel get the same placeholder, so the tunnel still works.
+    const PSK = 'imported-psk';
+    const psk = () => { note(`Shared keys are not imported. Both ends of each VPN got the placeholder "${PSK}". Change it in the inspector if you need to.`); return PSK; };
+    const IPSEC = E.SCHEMA.vpnConnection.fields.find(f => f.key === 'ipsecPolicy').options;
+    const ipsecOf = (q, who) => {
+      if (!isObj(q)) return 'Default';
+      const enc = str(q.ipsecEncryption), dh = str(q.dhGroup).replace(/^DHGroup/i, 'DH'), s = enc.startsWith('GCM') ? `${enc}-${dh}` : `${enc}-${str(q.ipsecIntegrity)}-${dh}`;
+      if (IPSEC.includes(s)) return s;
+      note(`${who}: the IPsec policy ${s} is not one that the simulator models. The connection uses Default.`);
+      return 'Default';
+    };
+    const vmByNic = new Map(), pipOwner = new Map();
+    // Indexes built once, so lookups in the loops below stay linear: pool -> VMs, IP -> VM, FQDN -> item.
+    const poolVms = new Map();
+    const indexPools = () => {
+      const put = (k, vm) => { if (!poolVms.has(k)) poolVms.set(k, new Set()); poolVms.get(k).add(vm); };
+      for (const [nic, vm] of vmByNic) {
+        const lbIds = [...arr(nic.props.ipConfigurations).flatMap(c => arr(P(c).loadBalancerBackendAddressPools).map(x => x?.id)), ...arr(nic.props.$lbPools)];
+        const agIds = [...arr(nic.props.ipConfigurations).flatMap(c => arr(P(c).applicationGatewayBackendAddressPools).map(x => x?.id)), ...arr(nic.props.$agPools)];
+        for (const x of lbIds) { spend(); const r = lbOf(x); if (r) put('lb|' + lc(r.name), vm); }
+        for (const x of agIds) { spend(); const r = asRef(x); if (r) put('ag|' + lc(r.name), vm); }
+      }
+    };
+    const membersOf = k => [...(poolVms.get(k) || [])];
+    let byIpMap = null, byFqdnMap = null;
+    const vmAt = ip => { if (!byIpMap) byIpMap = new Map(ctx.items.filter(i => i.type === 'vm' && i.ip).map(i => [i.ip, i])); return byIpMap.get(ip); };
+    const itemAt = fqdn => { if (!byFqdnMap) byFqdnMap = new Map(ctx.items.filter(i => typeof i.fqdn === 'string').map(i => [lc(i.fqdn), i])); return byFqdnMap.get(lc(fqdn)); };
 
     // NICs and public IPs that a VM, firewall, Bastion or gateway uses are drawn as that item's IP fields.
     const used = new Set(), cfgs = r => (Array.isArray(r?.props.ipConfigurations) ? r.props.ipConfigurations : []);
@@ -960,32 +1139,98 @@
       const nics = r.t === T.vm ? (Array.isArray(r.props.networkProfile?.networkInterfaces) ? r.props.networkProfile.networkInterfaces : []).map(n => recOf(n?.id)) : [r];
       for (const n of nics) { if (n && n !== r) used.add(n); for (const c of cfgs(n)) { const p = recOf(c?.properties?.publicIPAddress?.id); if (p) used.add(p); } }
     }
-    for (const r of recs.values()) if (!used.has(r) && !CANVAS[r.t] && !PAAS[r.t] && ![T.peer, T.rule, T.route, T.pdzlink, T.pdza, T.pezg, T.vm, T.fw, T.bas, T.vng, T.pe, 'aws_instance'].includes(r.t)) {
+    for (const r of [...byType(T.lb), ...byType(T.appgw)]) for (const f of kids(r, 'frontendIPConfigurations')) { const p = recOf(P(f).publicIPAddress?.id); if (p) used.add(p); }
+    for (const r of recs.values()) if (!used.has(r) && !r.folded && !CANVAS[r.t] && !PAAS[r.t] && !READ.has(r.t)) {
       if (NOT_DRAWN.test(r.t) || r.t === T.nic) notDrawn.set(r.type, (notDrawn.get(r.type) || 0) + 1);
       else unsupported.set(r.type, (unsupported.get(r.type) || 0) + 1);
     }
     // 1. networks
     for (const r of byType(T.vnet)) add('vnet', { name: last(r.name), region: str(r.location) || undefined, addressSpace: list(r.props.addressSpace?.addressPrefixes).join(', ') || undefined, ddosProtection: r.props.enableDdosProtection === true }, r);
     for (const r of byType('aws_vpc')) add('vpc', { name: r.name, addressSpace: str(r.props.cidr) || undefined, igw: r.props.igw === true, vgw: r.props.vgw === true, enableDnsSupport: r.props.dnsSupport ?? true, enableDnsHostnames: r.props.dnsHostnames ?? false }, r);
+    const rsSubnet = r => r.props.subnetId ?? P(kids(r, 'ipConfigurations')[0]).subnet?.id;
+    const isRouteServer = r => rsSubnet(r) !== undefined && !r.props.addressPrefix;
+    for (const r of byType(T.vhub).filter(h => !isRouteServer(h))) {
+      const dest = kids(r, 'routingIntent').flatMap(x => arr(P(x).routingPolicies)).flatMap(x => list(x?.destinations)), inet = dest.includes('Internet'), priv = dest.includes('PrivateTraffic');
+      add('vwanHub', { name: last(r.name), region: str(r.location) || undefined, sku: opt(r.props.sku, ['Standard', 'Basic']), addressSpace: str(r.props.addressPrefix) || undefined,
+        routingIntent: inet && priv ? 'Both' : inet ? 'Internet' : priv ? 'Private' : 'None' }, r);
+    }
+    for (const r of byType(T.lng)) add('onprem', { name: last(r.name), addressSpace: list(r.props.localNetworkAddressSpace?.addressPrefixes).join(', ') || undefined, publicIp: str(r.props.gatewayIpAddress) || str(r.props.fqdn) }, r);
+    const cgwRoutes = new Map(); // customer gateway -> the static routes of its VPN connections
+    for (const c of byType('aws_vpn_connection')) { const g = recOf(c.props.cgw); if (g) cgwRoutes.set(g, [...(cgwRoutes.get(g) || []), ...list(c.props.routes)]); }
+    for (const r of byType('aws_customer_gateway')) {
+      const routes = cgwRoutes.get(r) || [];
+      add('onprem', { name: r.name, publicIp: str(r.props.ip), addressSpace: routes.join(', ') || undefined }, r);
+    }
     // 2. policies
+    for (const r of byType(T.asg)) add('asg', { name: last(r.name) }, r);
+    const MV = nproto({ RemoteAddr: 'RemoteAddr', SocketAddr: 'RemoteAddr', RequestUri: 'RequestUri' });
+    for (const r of [...byType(T.wafag), ...byType(T.waffd)]) {
+      const p = r.props, fd = r.t === T.waffd;
+      add('wafPolicy', { name: last(r.name), mode: opt(p.policySettings?.mode, ['Detection', 'Prevention']), managedRules: arr(p.managedRules?.managedRuleSets).length > 0,
+        exclusions: arr(p.managedRules?.exclusions).map(e => [e?.matchVariable, e?.selector].filter(x => typeof x === 'string').join(' ')).filter(Boolean).join(', '),
+        customRules: arr(fd ? p.customRules?.rules : p.customRules).filter(isObj).map(c => {
+          const m = isObj(arr(c.matchConditions)[0]) ? c.matchConditions[0] : obj(), v = fd ? m : isObj(arr(m.matchVariables)[0]) ? m.matchVariables[0] : obj();
+          const variable = str(fd ? v.matchVariable : v.variableName);
+          return { name: str(c.name), priority: num(c.priority) ?? 0, matchVariable: lc(v.selector) === 'host' ? 'Host' : MV[variable] || variable,
+            value: list(fd ? m.matchValue : m.matchValues).join(', '), action: opt(c.action, ['Block', 'Allow', 'Log']) || 'Block' };
+        }) }, r);
+    }
     for (const r of byType(T.nsg)) {
-      const rows = [...(Array.isArray(r.props.securityRules) ? r.props.securityRules : []), ...(r.props.$securityRules || []).map(c => ({ name: last(c.name), properties: c.props }))];
+      const rows = kids(r, 'securityRules');
       add('nsg', { name: last(r.name), rules: rows.filter(isObj).map(x => { const p = isObj(x.properties) ? x.properties : obj(); return {
         name: str(x.name), priority: Number(p.priority) || 0, direction: str(p.direction) || 'Inbound', access: str(p.access) || 'Allow', protocol: upProto(p.protocol),
-        source: joinList(p.sourceAddressPrefix, p.sourceAddressPrefixes, '*'), destination: joinList(p.destinationAddressPrefix, p.destinationAddressPrefixes, '*'),
+        source: joinList(p.sourceAddressPrefix, p.sourceAddressPrefixes, arr(p.sourceApplicationSecurityGroups).map(x => lastOf(x?.id)).filter(Boolean).join(', ') || '*'),
+        destination: joinList(p.destinationAddressPrefix, p.destinationAddressPrefixes, arr(p.destinationApplicationSecurityGroups).map(x => lastOf(x?.id)).filter(Boolean).join(', ') || '*'),
         ports: joinList(p.destinationPortRange, p.destinationPortRanges, '*') }; }) }, r);
     }
     for (const r of byType(T.rt)) {
-      const rows = [...(Array.isArray(r.props.routes) ? r.props.routes : []), ...(r.props.$routes || []).map(c => ({ name: last(c.name), properties: c.props }))];
+      const rows = kids(r, 'routes');
       add('routeTable', { name: last(r.name), propagateGatewayRoutes: r.props.disableBgpRoutePropagation !== true, routes: rows.filter(isObj).map(x => { const p = isObj(x.properties) ? x.properties : obj();
         return { name: str(x.name), prefix: str(p.addressPrefix), nextHopType: str(p.nextHopType) || 'None', nextHopIp: str(p.nextHopIpAddress) }; }) }, r);
     }
     for (const r of byType(T.nat)) add('natGateway', { name: last(r.name), sku: opt(r.sku?.name, ['Standard', 'StandardV2']), publicIp: E.nextPublicIp(ctx) }, r);
-    for (const r of byType(T.fwpol)) add('firewallPolicy', { name: last(r.name), threatIntel: opt(r.props.threatIntelMode, ['Alert', 'Deny', 'Off']) }, r);
+    for (const r of byType(T.fwpol)) {
+      const dnat = [], net = [], app = [];
+      const groups = kids(r, 'ruleCollectionGroups');
+      // Azure runs rule collection groups by group priority, then collections by their priority. With several groups the
+      // simulator's single number is group priority x 100000 + collection priority (both are at most 65000).
+      if (groups.length > 1) note(`${last(r.name)}: rules from several rule collection groups have priority = group priority × 100000 + collection priority.`);
+      for (const g of groups) for (const c of arr(P(g).ruleCollections).filter(isObj)) {
+        const pri = (groups.length > 1 ? (num(P(g).priority) ?? 0) * 100000 : 0) + (num(c.priority) ?? num(P(g).priority) ?? 0), action = opt(c.action?.type, ['Allow', 'Deny']) || 'Allow'; // the simulator orders rules by rule collection priority
+        for (const x of arr(c.rules).filter(isObj)) {
+          const src = list(x.sourceAddresses).join(', ') || '*', protos = list(x.ipProtocols);
+          if (x.ruleType === 'NatRule') dnat.push({ name: str(x.name), priority: pri, protocol: lc(protos[0]) === 'udp' ? 'UDP' : 'TCP', source: src, port: num(list(x.destinationPorts)[0]) ?? 0,
+            translatedAddress: str(x.translatedAddress) || str(x.translatedFqdn), translatedPort: num(x.translatedPort) ?? 0 });
+          else if (x.ruleType === 'NetworkRule') net.push({ name: str(x.name), priority: pri, action, protocol: protos.length === 1 && lc(protos[0]) !== 'any' ? upProto(protos[0]) : '*', source: src,
+            destination: [...list(x.destinationAddresses), ...list(x.destinationFqdns)].join(', ') || '*', ports: list(x.destinationPorts).join(', ') || '*' });
+          else if (x.ruleType === 'ApplicationRule') app.push({ name: str(x.name), priority: pri, action, source: src, fqdns: [...list(x.targetFqdns), ...list(x.fqdnTags)].join(', '),
+            protocols: arr(x.protocols).filter(isObj).map(q => `${str(q.protocolType)}:${q.port}`).join(', ') || 'Http:80, Https:443' });
+        }
+      }
+      add('firewallPolicy', { name: last(r.name), threatIntel: opt(r.props.threatIntelMode, ['Alert', 'Deny', 'Off']), idps: opt(r.props.intrusionDetection?.mode, ['Off', 'Alert', 'Deny']),
+        dnatRules: dnat, networkRules: net, appRules: app }, r);
+    }
+    for (const r of byType(T.fwpol)) { const it = made.get(key(r.t, r.name)), base = idOf(r.props.basePolicy?.id); if (it && base) it.parent = base; } // parent policies run first
+    // AWS transit gateways and their route tables. A transit gateway with default association or propagation gets a default route table.
+    for (const r of byType('aws_ec2_transit_gateway')) add('tgw', { name: r.name, asn: num(r.props.asn) }, r);
+    const defaults = new Map();
+    const tgwRoutes = rs => arr(rs).map(x => ({ destination: str(x.cidr), attachment: x.blackhole ? 'blackhole' : recOf(x.att)?.name || lastOf(x.att) }));
+    const defaultRt = tg => { if (!defaults.has(tg)) defaults.set(tg, add('tgwRouteTable', { name: `${tg.name}-default`, tgw: made.get(key(tg.t, tg.name))?.id, routes: tgwRoutes(tg.props.$defaultRoutes) })); return defaults.get(tg); };
+    for (const r of byType('aws_ec2_transit_gateway')) if (arr(r.props.$defaultRoutes).length) defaultRt(r);
+    for (const r of byType('aws_ec2_transit_gateway_route_table')) add('tgwRouteTable', { name: r.name, tgw: idOf(r.props.tgw), routes: tgwRoutes(r.props.routes) }, r);
+    for (const r of byType('aws_dx_gateway')) add('dxGateway', { name: r.name, asn: num(r.props.asn) }, r);
+    for (const r of byType('aws_route53_zone')) {
+      const zone = str(r.props.zone).replace(/\.$/, ''), vpcs = arr(r.props.vpcs).map(idOf).filter(Boolean);
+      if (!vpcs.length) { note(`Route 53 zone ${zone} is public (no VPC). Only private hosted zones are drawn.`); continue; }
+      add('privateHostedZone', { name: zone, vpcs, records: arr(r.props.records).filter(x => lc(x?.type) === 'a').map(x => {
+        const n = str(x.name).replace(/\.$/, '');
+        return { name: lc(n) === lc(zone) ? '@' : lc(n).endsWith('.' + lc(zone)) ? n.slice(0, -zone.length - 1) : n, ip: list(x.records)[0] || '' };
+      }) }, r);
+    }
     for (const r of byType(T.pdz)) {
-      const links = r.props.$virtualNetworkLinks || [];
-      add('privateDnsZone', { name: last(r.name), links: links.map(l => idOf(l.props.virtualNetwork?.id)).filter(Boolean), autoRegistration: links.some(l => l.props.registrationEnabled === true),
-        records: (r.props.$aRecords || []).map(a => ({ name: last(a.name), ip: str((Array.isArray(a.props.aRecords) ? a.props.aRecords : [])[0]?.ipv4Address) })) }, r);
+      const links = kids(r, 'virtualNetworkLinks').map(P);
+      add('privateDnsZone', { name: last(r.name), links: links.map(l => idOf(l.virtualNetwork?.id)).filter(Boolean), autoRegistration: links.some(l => l.registrationEnabled === true),
+        records: kids(r, 'A').map(a => ({ name: str(a.name), ip: str(arr(P(a).aRecords)[0]?.ipv4Address) })) }, r);
     }
     for (const r of byType('aws_security_group')) add('securityGroup', { name: r.name, rules: r.props.rules.map(x => {
       const all = x.proto === '-1' || x.proto === -1 || lc(x.proto) === 'all';
@@ -993,7 +1238,7 @@
       const peers = [...list(x.cidrs), ...x.sgs.map(s => recOf(s)?.name || (typeof s === 'string' ? s : '')).filter(Boolean), ...(x.self ? [r.name] : [])];
       return { direction: x.dir, protocol: all ? '*' : upProto(x.proto), ports, peer: peers.join(', ') || '*', description: str(x.description) }; }) }, r);
     for (const r of byType('aws_route_table')) add('awsRouteTable', { name: r.name, propagateVgw: r.props.propagate, routes: r.props.routes.map(x => ({ destination: str(x.cidr),
-      target: x.gw !== undefined ? (asRef(x.gw)?.type === 'aws_vpn_gateway' ? 'vgw' : 'igw') : x.nat !== undefined ? (recOf(x.nat)?.name || '') : x.pcx !== undefined ? (asRef(x.pcx)?.name || '') : '' })) }, r);
+      target: x.gw !== undefined ? (asRef(x.gw)?.type === 'aws_vpn_gateway' ? 'vgw' : 'igw') : [x.nat, x.pcx, x.tgw, x.vpce].map(v => (v === undefined ? null : recOf(v)?.name || asRef(v)?.name || '')).find(v => v !== null) ?? '' })) }, r);
     // 3. subnets
     const SE = nproto({ 'microsoft.storage': 'Storage', 'microsoft.sql': 'SQL', 'microsoft.keyvault': 'KeyVault', 'microsoft.web': 'AppService' });
     for (const r of byType(T.subnet)) {
@@ -1020,6 +1265,12 @@
         allowedSubnets: (Array.isArray(acl?.virtualNetworkRules) ? acl.virtualNetworkRules : []).map(x => idOf(x?.id)).filter(Boolean),
         allowedIps: (Array.isArray(acl?.ipRules) ? acl.ipRules : []).map(x => str(x?.value)).filter(Boolean).join(', ') }, r);
     }
+    const BW = nproto({ 50: '50 Mbps', 200: '200 Mbps', 1000: '1 Gbps', 10000: '10 Gbps' });
+    for (const r of byType(T.erc)) {
+      const peer = kids(r, 'peerings').map(P), has = t => peer.some(x => x.peeringType === t);
+      add('erCircuit', { name: last(r.name), sku: opt(r.sku?.tier, ['Standard', 'Premium', 'Local']), bandwidth: BW[r.props.serviceProviderProperties?.bandwidthInMbps],
+        privatePeering: has('AzurePrivatePeering'), microsoftPeering: has('MicrosoftPeering'), routeFilter: peer.some(x => x.peeringType === 'MicrosoftPeering' && x.routeFilter) }, r);
+    }
     // 5. resources in subnets
     const firstSubnet = r => (Array.isArray(r.props.ipConfigurations) ? r.props.ipConfigurations : [])[0]?.properties?.subnet?.id;
     for (const r of byType(T.vm)) {
@@ -1028,9 +1279,87 @@
       const cfg = (Array.isArray(nic.props.ipConfigurations) ? nic.props.ipConfigurations : [])[0]?.properties || obj();
       const sn = inSubnet(r, cfg.subnet?.id, 'VM');
       if (!sn) continue;
-      add('vm', { name: last(r.name), subnet: sn.id, ip: pickIp(cfg.privateIPAddress, sn, last(r.name)), publicIp: cfg.publicIPAddress ? E.nextPublicIp(ctx) : '', nsg: idOf(nic.props.networkSecurityGroup?.id), ipForwarding: nic.props.enableIPForwarding === true }, r);
+      const vm = add('vm', { name: last(r.name), subnet: sn.id, ip: pickIp(cfg.privateIPAddress, sn, last(r.name)), publicIp: cfg.publicIPAddress ? E.nextPublicIp(ctx) : '', nsg: idOf(nic.props.networkSecurityGroup?.id),
+        ipForwarding: nic.props.enableIPForwarding === true, asgs: [...arr(cfg.applicationSecurityGroups).map(x => x?.id), ...arr(nic.props.$asgs)].map(idOf).filter(Boolean) }, r);
+      vmByNic.set(nic, vm);
+      if (recOf(cfg.publicIPAddress?.id)) pipOwner.set(recOf(cfg.publicIPAddress.id), vm);
     }
-    for (const r of byType(T.fw)) { const sn = inSubnet(r, firstSubnet(r), 'Azure Firewall'); if (sn) add('firewall', { name: last(r.name), subnet: sn.id, ip: pickIp(null, sn), publicIp: E.nextPublicIp(ctx), sku: opt(r.props.sku?.tier ?? r.sku?.tier, ['Standard', 'Premium', 'Basic']), policy: idOf(r.props.firewallPolicy?.id) }, r); }
+    indexPools();
+    // Load balancers: gateway load balancers first, so a chained one can point to them. A public one sits in the subnet of its first backend.
+    for (const r of byType(T.lb).sort((a, b) => (b.sku?.name === 'Gateway') - (a.sku?.name === 'Gateway'))) {
+      const name = last(r.name), fe = P(kids(r, 'frontendIPConfigurations')[0]), internal = !!fe.subnet;
+      const byPool = membersOf('lb|' + lc(name));
+      const byIp = kids(r, 'backendAddressPools').flatMap(b => arr(P(b).loadBalancerBackendAddresses)).map(x => str(P(x).ipAddress)).filter(Boolean).map(vmAt).filter(Boolean);
+      const backs = [...new Set([...byPool, ...byIp])];
+      const sn = internal ? find(fe.subnet.id) : ctx.items.find(i => i.id === backs[0]?.subnet);
+      if (!sn) { note(`${name} (Load Balancer) was not imported: ${internal ? 'its frontend subnet is not in the file or on the canvas' : 'a public load balancer is drawn in the subnet of its first backend VM, and it has none'}.`); continue; }
+      const probes = kids(r, 'probes');
+      const rules = kids(r, 'loadBalancingRules').map(x => { const q = P(x), pb = probes.find(o => lc(o.name) === lc(lastOf(q.probe?.id)));
+        return { name: str(x.name), protocol: lc(q.protocol) === 'udp' ? 'UDP' : 'TCP', frontendPort: num(q.frontendPort) ?? 0, backendPort: num(q.backendPort) ?? 0, probePort: num(P(pb).port) ?? num(q.backendPort) ?? 0 }; });
+      const lb = add('lb', { name, subnet: sn.id, ip: internal ? pickIp(fe.privateIPAddress, sn, name) : pickIp(null, sn), publicIp: internal ? '' : E.nextPublicIp(ctx), kind: internal ? 'Internal' : 'Public',
+        tier: r.sku?.tier === 'Global' ? 'Global' : 'Regional', gatewayLb: r.sku?.name === 'Gateway', chain: idOf(lbOf(fe.gatewayLoadBalancer?.id)), backends: backs.map(v => v.id),
+        outboundRule: kids(r, 'outboundRules').length > 0, rules }, r);
+      if (recOf(fe.publicIPAddress?.id)) pipOwner.set(recOf(fe.publicIPAddress.id), lb);
+    }
+    for (const r of byType(T.appgw)) {
+      const name = last(r.name), p = r.props, sn = inSubnet(r, P(kids(r, 'gatewayIPConfigurations')[0]).subnet?.id, 'Application Gateway');
+      if (!sn) continue;
+      const named = (k, v) => kids(r, k).find(x => lc(x.name) === lc(lastOf(v)));
+      const pool = v => {
+        const b = named('backendAddressPools', v);
+        if (!b) return '';
+        const vms = membersOf('ag|' + lc(`${name}/${b.name}`));
+        return [...arr(P(b).backendAddresses).map(x => str(x?.ipAddress) || str(x?.fqdn)).filter(Boolean), ...vms.map(x => x.name)].join(', ');
+      };
+      const port = v => num(P(named('backendHttpSettingsCollection', v)).port) ?? 80;
+      const listeners = kids(r, 'httpListeners').map(l => { const q = P(l); return { name: str(l.name), port: num(P(named('frontendPorts', q.frontendPort?.id)).port) ?? 80,
+        protocol: lc(q.protocol) === 'https' ? 'HTTPS' : 'HTTP', host: str(q.hostName) || list(q.hostNames)[0] || '' }; });
+      const rules = kids(r, 'requestRoutingRules').flatMap(x => {
+        const q = P(x), base = { name: str(x.name), priority: num(q.priority) ?? 100, listener: lastOf(q.httpListener?.id) }, map = named('urlPathMaps', q.urlPathMap?.id);
+        if (!map) return [{ ...base, path: '', backends: pool(q.backendAddressPool?.id), backendPort: port(q.backendHttpSettings?.id) }];
+        const m = P(map); // path rules first, then the default: the simulator takes the first rule whose path matches
+        return [...arr(m.pathRules).filter(isObj).map(pr => ({ ...base, name: `${base.name}/${str(pr.name)}`, path: list(P(pr).paths).join(', '), backends: pool(P(pr).backendAddressPool?.id), backendPort: port(P(pr).backendHttpSettings?.id) })),
+          { ...base, name: `${base.name}/default`, path: '', backends: pool(m.defaultBackendAddressPool?.id), backendPort: port(m.defaultBackendHttpSettings?.id) }];
+      });
+      const fes = kids(r, 'frontendIPConfigurations').map(P), pub = fes.find(f => f.publicIPAddress);
+      const gw = add('appgw', { name, subnet: sn.id, ip: pickIp(fes.map(f => f.privateIPAddress).find(x => typeof x === 'string'), sn, name), publicIp: pub ? E.nextPublicIp(ctx) : '',
+        sku: opt(p.sku?.name ?? r.sku?.name, ['WAF_v2', 'Standard_v2']), wafPolicy: idOf(p.firewallPolicy?.id), listeners, rules }, r);
+      if (recOf(pub?.publicIPAddress?.id)) pipOwner.set(recOf(pub.publicIPAddress.id), gw);
+    }
+    for (const r of byType(T.pls)) {
+      const ip = P(kids(r, 'ipConfigurations')[0]), sn = inSubnet(r, ip.subnet?.id, 'Private Link service');
+      if (sn) add('pls', { name: last(r.name), subnet: sn.id, ip: pickIp(ip.privateIPAddress, sn, last(r.name)), lb: idOf(lbOf(arr(r.props.loadBalancerFrontendIpConfigurations)[0]?.id)) }, r);
+    }
+    for (const r of byType(T.vhub).filter(isRouteServer)) {
+      const sn = inSubnet(r, rsSubnet(r), 'Route Server');
+      if (!sn) continue;
+      const peers = kids(r, 'bgpConnections').map(c => vmAt(str(P(c).peerIp))?.id).filter(Boolean);
+      add('routeServer', { name: last(r.name), subnet: sn.id, ip: pickIp(null, sn), peers, branchToBranch: r.props.allowBranchToBranchTraffic === true }, r);
+    }
+    const resolverOf = s => arr(s.props.dnsResolverOutboundEndpoints).map(e => lc(asRef(e?.id)?.name.split('/')[0] ?? '')); // ruleset -> resolver names
+    const rulesets = byType(T.ruleset), setsBy = new Map();
+    for (const s of rulesets) for (const n of new Set(resolverOf(s))) { if (!setsBy.has(n)) setsBy.set(n, []); setsBy.get(n).push(s); }
+    const resolvers = byType(T.resolver), resolverNames = new Set(resolvers.map(x => lc(last(x.name))));
+    for (const r of resolvers) {
+      const name = last(r.name), inb = kids(r, 'inboundEndpoints')[0], ipc = isObj(arr(P(inb).ipConfigurations)[0]) ? P(inb).ipConfigurations[0] : obj();
+      const sn = inSubnet(r, ipc.subnet?.id ?? P(kids(r, 'outboundEndpoints')[0]).subnet?.id, 'DNS Private Resolver');
+      if (!sn) continue;
+      const sets = setsBy.get(lc(name)) || [];
+      add('dnsResolver', { name, subnet: sn.id, ip: inb ? pickIp(ipc.privateIpAddress, sn, name) : '',
+        rulesetVnets: sets.flatMap(s => kids(s, 'virtualNetworkLinks').map(l => idOf(P(l).virtualNetwork?.id))).filter(Boolean),
+        forwardingRules: sets.flatMap(s => kids(s, 'forwardingRules').map(f => ({ domain: str(P(f).domainName).replace(/\.$/, ''), targetIp: str(arr(P(f).targetDnsServers)[0]?.ipAddress) }))) }, r);
+    }
+    for (const r of rulesets) if (!resolverOf(r).some(n => resolverNames.has(n)))
+      note(`DNS forwarding ruleset ${last(r.name)} was not imported: its resolver is not in the file.`);
+    for (const r of byType(T.fw)) {
+      if (r.props.virtualHub) { // secured Virtual WAN hub
+        const hub = find(r.props.virtualHub.id);
+        if (hub && out.includes(hub)) Object.assign(hub, { firewall: true, firewallSku: opt(r.props.sku?.tier ?? r.sku?.tier, ['Standard', 'Premium']) || 'Standard', firewallPolicy: idOf(r.props.firewallPolicy?.id), publicIp: E.nextPublicIp(ctx) });
+        else note(`${last(r.name)} (Azure Firewall) was not imported: its Virtual WAN hub is not in the file.`);
+        continue;
+      }
+      const sn = inSubnet(r, firstSubnet(r), 'Azure Firewall'); if (sn) add('firewall', { name: last(r.name), subnet: sn.id, ip: pickIp(null, sn), publicIp: E.nextPublicIp(ctx), sku: opt(r.props.sku?.tier ?? r.sku?.tier, ['Standard', 'Premium', 'Basic']), policy: idOf(r.props.firewallPolicy?.id) }, r);
+    }
     for (const r of byType(T.bas)) { const sn = inSubnet(r, firstSubnet(r), 'Bastion'); if (sn) add('bastion', { name: last(r.name), subnet: sn.id, ip: pickIp(null, sn), publicIp: E.nextPublicIp(ctx), sku: opt(r.sku?.name, ['Standard', 'Basic', 'Premium']) }, r); }
     for (const r of byType(T.vng)) {
       const sn = inSubnet(r, firstSubnet(r), 'virtual network gateway');
@@ -1044,10 +1373,29 @@
       const sn = inSubnet(r, r.props.subnet?.id, 'private endpoint');
       if (!sn) continue;
       const conns = [...(Array.isArray(r.props.privateLinkServiceConnections) ? r.props.privateLinkServiceConnections : []), ...(Array.isArray(r.props.manualPrivateLinkServiceConnections) ? r.props.manualPrivateLinkServiceConnections : [])];
-      const zg = (r.props.$zoneGroups || [])[0], zone = r.props.dnsZone ?? (Array.isArray(zg?.props.privateDnsZoneConfigs) ? zg.props.privateDnsZoneConfigs : [])[0]?.properties?.privateDnsZoneId;
+      const zg = P(kids(r, 'privateDnsZoneGroups')[0]), zone = r.props.dnsZone ?? P(arr(zg.privateDnsZoneConfigs)[0]).privateDnsZoneId;
       add('privateEndpoint', { name: last(r.name), subnet: sn.id, ip: pickIp(null, sn), target: idOf(conns[0]?.properties?.privateLinkServiceId), dnsZone: idOf(zone) }, r);
     }
     for (const r of byType('aws_nat_gateway')) { const sn = inSubnet(r, r.props.subnet, 'NAT gateway'); if (sn) { const pub = lc(r.props.connectivity) !== 'private'; add('natGw', { name: r.name, subnet: sn.id, ip: pickIp(null, sn), connectivity: pub ? 'Public' : 'Private', publicIp: pub ? E.nextPublicIp(ctx) : undefined }, r); } }
+    for (const r of byType('aws_route53_resolver_endpoint')) {
+      const ip0 = isObj(arr(r.props.ips)[0]) ? r.props.ips[0] : obj(), sn = inSubnet(r, ip0.subnet, 'Route 53 Resolver endpoint');
+      if (sn) add(lc(r.props.direction) === 'inbound' ? 'r53Inbound' : 'r53Outbound', { name: r.name, subnet: sn.id, ip: pickIp(ip0.ip, sn, r.name) }, r);
+    }
+    for (const r of byType('aws_route53_resolver_rule')) add('r53Rule', { name: r.name, domain: str(r.props.domain).replace(/\.$/, ''), targetIps: list(r.props.targets).join(', '),
+      outbound: idOf(r.props.endpoint), vpcs: arr(r.props.vpcs).map(idOf).filter(Boolean) }, r);
+    const SVC = nproto({ s3: 'S3', dynamodb: 'DynamoDB', sqs: 'SQS', secretsmanager: 'Secrets Manager', sts: 'STS' });
+    const service = s => { // one AWS service item per service, on the canvas or new
+      const m = /^com\.amazonaws\.([a-z0-9-]{1,30})\.([a-z0-9-]{1,30})$/.exec(lc(s)), svc = m && SVC[m[2]];
+      if (!svc) return null;
+      return ctx.items.find(i => i.type === 'awsService' && i.service === svc)
+        || add('awsService', { name: `aws-${m[2]}`, service: svc, fqdn: svc === 'S3' ? `bucket.s3.${m[1]}.amazonaws.com` : `${m[2]}.${m[1]}.amazonaws.com`, publicIp: E.nextPublicIp(ctx) });
+    };
+    for (const r of byType('aws_vpc_endpoint')) {
+      const svc = service(r.props.service);
+      if (!svc) { note(`VPC endpoint ${r.name} was not imported: the simulator models S3, DynamoDB, SQS, Secrets Manager and STS only.`); continue; }
+      if (lc(r.props.kind ?? 'gateway') === 'gateway') add('vpceGateway', { name: r.name, vpc: idOf(r.props.vpc), service: svc.id, routeTables: arr(r.props.rts).map(idOf).filter(Boolean) }, r);
+      else { const sn = inSubnet(r, arr(r.props.subnets)[0], 'interface VPC endpoint'); if (sn) add('vpceInterface', { name: r.name, subnet: sn.id, ip: pickIp(null, sn), service: svc.id, privateDns: r.props.privateDns !== false, securityGroups: arr(r.props.sgs).map(idOf).filter(Boolean) }, r); }
+    }
     for (const r of byType('aws_instance')) { const sn = inSubnet(r, r.props.subnet, 'EC2 instance'); if (sn) add('ec2', { name: r.name, subnet: sn.id, ip: pickIp(r.props.ip, sn, r.name), publicIp: r.props.publicIp ? E.nextPublicIp(ctx) : '', securityGroups: r.props.sgs.map(idOf).filter(Boolean), sourceDestCheck: r.props.sourceDestCheck ?? true }, r); }
     // 6. peerings: one item per VNet pair. The side that allows gateway transit is the hub (A).
     const pairs = new Map();
@@ -1061,6 +1409,67 @@
       if (p.useRemoteGateways === true) { it.from = b.id; it.to = a.id; it.useRemoteGateways = true; }
       if (p.allowForwardedTraffic === true) it.allowForwardedTraffic = true;
     }
+    // 7. hybrid links, hubs, global services
+    for (const r of byType(T.vhub).filter(h => !isRouteServer(h))) {
+      const hub = made.get(key(r.t, r.name));
+      for (const c of kids(r, 'hubVirtualNetworkConnections')) { const v = find(P(c).remoteVirtualNetwork?.id); if (hub && v) add('hubConnection', { name: str(c.name), hub: hub.id, vnet: v.id }); else note(`Hub connection ${str(c.name)} was not imported: its VNet is not in the file or on the canvas.`); }
+    }
+    for (const r of byType(T.conn)) {
+      const p = r.props, name = last(r.name), gw = find(p.virtualNetworkGateway1?.id), type = lc(p.connectionType);
+      if (type === 'expressroute') {
+        const c = find(p.peer?.id);
+        if (gw && c) add('erConnection', { name, gateway: gw.id, circuit: c.id, fastPath: p.expressRouteGatewayBypass === true }, r); else note(`${name} (ExpressRoute connection) was not imported: its gateway or circuit is not in the file or on the canvas.`);
+        continue;
+      }
+      if (type !== 'ipsec') { note(`${name} (${str(p.connectionType) || 'unknown'} connection) was not imported: only site-to-site (IPsec) and ExpressRoute connections are modelled.`); continue; }
+      const site = find(p.localNetworkGateway2?.id);
+      if (!gw || !site) { note(`${name} (VPN connection) was not imported: its gateway or local network gateway is not in the file or on the canvas.`); continue; }
+      const pol = ipsecOf(arr(p.ipsecPolicies)[0], name), mine = out.includes(site);
+      if (mine) Object.assign(site, { vpnSharedKey: psk(), ipsecPolicy: pol });
+      add('vpnConnection', { name, gateway: gw.id, site: site.id, sharedKey: mine ? PSK : site.vpnSharedKey || psk(), ipsecPolicy: pol, bgp: p.enableBgp === true }, r);
+    }
+    for (const r of byType(T.afd)) {
+      const eps = kids(r, 'afdEndpoints'), waf = kids(r, 'securityPolicies').map(s => P(s).parameters?.wafPolicy?.id).find(Boolean);
+      const routes = eps.flatMap(e => kidsP(P(e), 'routes').map(P)).map(q => ({ host: '', path: list(q.patternsToMatch).join(', ') || '/*', group: lastOf(q.originGroup?.id), forwardingProtocol: q.forwardingProtocol === 'HttpOnly' ? 'HTTP' : 'HTTPS' }));
+      const origins = kids(r, 'originGroups').flatMap(g => kidsP(P(g), 'origins').map(o => { const q = P(o), host = str(q.hostName);
+        return { target: (host && itemAt(host)?.name) || host, group: str(g.name), priority: num(q.priority) ?? 1, weight: num(q.weight) ?? 1000, enabled: q.enabledState !== 'Disabled', healthy: true, privateLink: !!q.sharedPrivateLinkResource }; }));
+      add('frontDoor', { name: last(r.name), sku: /premium/i.test(str(r.sku?.name)) ? 'Premium' : 'Standard', fqdn: eps[0] ? `${lc(eps[0].name)}.azurefd.net` : undefined, wafPolicy: idOf(waf), routes, origins }, r);
+    }
+    const TM_REGIONS = E.SCHEMA.trafficManager.fields.find(f => f.key === 'endpoints').columns.find(c => c.key === 'region').options;
+    for (const r of byType(T.tm)) {
+      const eps = ['endpoints', 'azureEndpoints', 'externalEndpoints', 'nestedEndpoints'].flatMap(k => kids(r, k));
+      add('trafficManager', { name: last(r.name), fqdn: typeof r.props.dnsConfig?.relativeName === 'string' ? `${lc(r.props.dnsConfig.relativeName)}.trafficmanager.net` : undefined,
+        method: opt(r.props.trafficRoutingMethod, ['Priority', 'Weighted', 'Performance', 'Geographic']), endpoints: eps.map(e => { const q = P(e), tr = recOf(q.targetResourceId);
+          return { target: str(q.target) || (tr && (pipOwner.get(tr) || find(q.targetResourceId))?.name) || lastOf(q.targetResourceId), priority: num(q.priority) ?? 1, weight: num(q.weight) ?? 1,
+            region: opt(lc(q.endpointLocation).replace(/\s/g, ''), TM_REGIONS) || '', enabled: q.endpointStatus !== 'Disabled', healthy: true }; }) }, r);
+    }
+    // AWS links
+    for (const r of byType('aws_vpc_peering_connection')) { const a = find(r.props.from), b = find(r.props.to); if (a && b) add('vpcPeering', { name: r.name, from: a.id, to: b.id }, r); else note(`VPC peering ${r.name} was not imported: one of its VPCs is not in the file or on the canvas.`); }
+    const attach = (name, a, target, extra = {}) => {
+      const tg = recOf(a.tgw), tgw = find(a.tgw);
+      if (!tgw) { note(`Transit gateway attachment ${name} was not imported: its transit gateway is not in the file or on the canvas.`); return null; }
+      const props = { name, tgw: tgw.id, target, routeTable: idOf(a.routeTable), propagateTo: arr(a.propagateTo).map(idOf).filter(Boolean), ...extra };
+      if (tg && !a.routeTable && tg.props.defAssoc && a.defAssoc !== false) props.routeTable = defaultRt(tg).id;
+      if (tg && tg.props.defProp && a.defProp !== false) props.propagateTo = [...new Set([...props.propagateTo, defaultRt(tg).id])];
+      return add('tgwAttachment', props);
+    };
+    for (const r of byType('aws_ec2_transit_gateway_vpc_attachment')) { const vpc = find(r.props.vpc); if (vpc) { const it = attach(r.name, r.props, vpc.id, { subnets: arr(r.props.subnets).map(idOf).filter(Boolean) }); if (it) made.set(key(r.t, r.name), it); } else note(`Transit gateway attachment ${r.name} was not imported: its VPC is not in the file or on the canvas.`); }
+    for (const r of byType('aws_vpn_connection')) {
+      const cust = find(r.props.cgw), vg = recOf(r.props.vgw), vpc = vg ? find(vg.props.vpc) : null, onTgw = asRef(r.props.tgw) !== null;
+      if (!cust || (!vpc && !onTgw)) { note(`AWS VPN ${r.name} was not imported: its customer gateway, VPN gateway or transit gateway is not in the file.`); continue; }
+      const mine = out.includes(cust);
+      if (mine) cust.vpnSharedKey = psk();
+      const it = add('awsVpnConnection', { name: r.name, vpc: vpc?.id || '', customer: cust.id, gatewayType: onTgw ? 'Transit gateway' : 'VGW', tgw: onTgw ? idOf(r.props.tgw) : '',
+        routing: r.props.staticOnly ? 'Static' : 'BGP', staticRoutes: list(r.props.routes).join(', '), sharedKey: mine ? PSK : cust.vpnSharedKey || psk() }, r);
+      if (onTgw) attach(`${r.name}-attachment`, { tgw: r.props.tgw }, it.id); // AWS makes this attachment by itself
+    }
+    for (const r of byType('aws_dx_gateway_association')) {
+      const dx = find(r.props.dxgw), gw = recOf(r.props.gw), allowed = list(r.props.allowed).join(', ');
+      if (dx && gw?.t === 'aws_vpn_gateway' && find(gw.props.vpc)) add('dxAssociation', { name: r.name, dxGateway: dx.id, vpc: find(gw.props.vpc).id, allowedPrefixes: allowed }, r);
+      else if (dx && gw?.t === 'aws_ec2_transit_gateway') attach(r.name, { tgw: r.props.gw }, dx.id, { allowedPrefixes: allowed });
+      else note(`Direct Connect gateway association ${r.name} was not imported: its gateways are not in the file.`);
+    }
+    for (const r of byType('aws_dx_vif')) note(`Direct Connect VIF ${r.name} was not imported: Terraform does not name the on-premises site. Add a Direct Connect VIF on the canvas.`);
     if (notDrawn.size) note(`Not drawn (no canvas item): ${[...notDrawn].map(([t, n]) => `${t}${n > 1 ? ' ×' + n : ''}`).join(', ')}.`);
     if (unsupported.size) note(`Not supported yet, skipped: ${[...unsupported].map(([t, n]) => `${t}${n > 1 ? ' ×' + n : ''}`).join(', ')}.`);
     return out;
@@ -1076,7 +1485,8 @@
   }
   // files: [{ name, text }]. Terraform files are read together (one module); the others one by one.
   function importFiles(files, topo, E) {
-    const notes = [], note = m => { if (!notes.includes(m)) notes.push(m); };
+    const notes = [], seen = new Set(), MAX_NOTES = 200;
+    const note = m => { if (seen.has(m)) return; seen.add(m); if (notes.length < MAX_NOTES) notes.push(m); };
     steps = 0; subDepth = 0;
     const total = files.reduce((s, f) => s + f.text.length, 0);
     if (total > MAX_CHARS) throw err('the files are larger than 5 MB.');
@@ -1094,7 +1504,11 @@
         throw err(`${label}: ${e instanceof RangeError ? (/call stack/i.test(e.message) ? 'the file is nested too deeply' : 'a value in the file is too large') : e instanceof TypeError ? `part of the file has a shape the importer cannot read (${e.message})` : e.message}`);
       }
     }
-    try { return { items: toItems(parsed, topo, E, note), notes }; } catch (e) {
+    try {
+      const items = toItems(parsed, topo, E, note);
+      if (seen.size > MAX_NOTES) notes.push(`…and ${seen.size - MAX_NOTES} more notes.`);
+      return { items, notes };
+    } catch (e) {
       throw err(e instanceof RangeError ? (/call stack/i.test(e.message) ? 'the file is nested too deeply' : 'a value in the file is too large') : e instanceof TypeError ? `part of the file has a shape the importer cannot read (${e.message})` : e.message);
     }
   }

@@ -511,8 +511,25 @@
   // New items go into the topology one by one, so freePos() sees the ones placed before.
   function addItems(items) {
     if (topo.items.length + items.length > 3000) throw new Error('the canvas would have more than 3000 items.');
+    const placed = items.filter(it => ['container', 'global'].includes(SC[it.type].cat));
+    if (placed.length > 1) { // several boxes: columns below the current drawing, by the height each box will have (as drawCanvas draws it)
+      const all = [...topo.items, ...items];
+      const height = it => {
+        if (SC[it.type].cat !== 'container') return 44;
+        if (it.type === 'vwanHub') return 76;
+        let h = 46;
+        for (const sn of all.filter(i => i.type === 'subnet' && i.parent === it.id)) h += 32 + Math.ceil(all.filter(r => SC[r.type].cat === 'resource' && r.subnet === sn.id).length / 2) * 36;
+        return Math.max(60, h);
+      };
+      const top = Math.max(0, ...topo.items.filter(i => i.y !== undefined).map(i => n(i.y) + height(i))) + 20, bottom = [top, top, top, top];
+      for (const it of placed) {
+        const c = bottom.indexOf(Math.min(...bottom));
+        Object.assign(it, { x: 20 + c * 330, y: bottom[c] });
+        bottom[c] += height(it) + 30;
+      }
+    }
     for (const it of items) {
-      if (['container', 'global'].includes(SC[it.type].cat)) Object.assign(it, freePos());
+      if (placed.length === 1 && it === placed[0]) Object.assign(it, freePos());
       topo.items.push(it);
     }
     palKey = null;

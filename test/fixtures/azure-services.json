@@ -1,0 +1,1267 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "14724682937143226961"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "westeurope"
+    },
+    "vpnSharedKey": {
+      "type": "securestring"
+    }
+  },
+  "variables": {
+    "dnsDelegation": [
+      {
+        "name": "resolver",
+        "properties": {
+          "serviceName": "Microsoft.Network/dnsResolvers"
+        }
+      }
+    ]
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Network/applicationSecurityGroups",
+      "apiVersion": "2023-11-01",
+      "name": "asg-web",
+      "location": "[parameters('location')]"
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2023-11-01",
+      "name": "nsg-web",
+      "location": "[parameters('location')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "allow-http-agw",
+            "properties": {
+              "priority": 100,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "80",
+              "sourceAddressPrefix": "10.10.2.0/24",
+              "destinationApplicationSecurityGroups": [
+                {
+                  "id": "[resourceId('Microsoft.Network/applicationSecurityGroups', 'asg-web')]"
+                }
+              ]
+            }
+          },
+          {
+            "name": "deny-http-other",
+            "properties": {
+              "priority": 200,
+              "direction": "Inbound",
+              "access": "Deny",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "80",
+              "sourceAddressPrefix": "VirtualNetwork",
+              "destinationAddressPrefix": "*"
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/applicationSecurityGroups', 'asg-web')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/networkSecurityGroups",
+      "apiVersion": "2023-11-01",
+      "name": "nsg-agw",
+      "location": "[parameters('location')]",
+      "properties": {
+        "securityRules": [
+          {
+            "name": "allow-gateway-manager",
+            "properties": {
+              "priority": 100,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "65200-65535",
+              "sourceAddressPrefix": "GatewayManager",
+              "destinationAddressPrefix": "*"
+            }
+          },
+          {
+            "name": "allow-http-internet",
+            "properties": {
+              "priority": 110,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "80",
+              "sourceAddressPrefix": "Internet",
+              "destinationAddressPrefix": "*"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/firewallPolicies",
+      "apiVersion": "2023-11-01",
+      "name": "fwp-base",
+      "location": "[parameters('location')]",
+      "properties": {
+        "threatIntelMode": "Deny"
+      }
+    },
+    {
+      "type": "Microsoft.Network/firewallPolicies",
+      "apiVersion": "2023-11-01",
+      "name": "fwp-app",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "tier": "Premium"
+        },
+        "basePolicy": {
+          "id": "[resourceId('Microsoft.Network/firewallPolicies', 'fwp-base')]"
+        },
+        "threatIntelMode": "Alert",
+        "intrusionDetection": {
+          "mode": "Alert"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/firewallPolicies', 'fwp-base')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/firewallPolicies/ruleCollectionGroups",
+      "apiVersion": "2023-11-01",
+      "name": "[format('{0}/{1}', 'fwp-app', 'rcg-app')]",
+      "properties": {
+        "priority": 200,
+        "ruleCollections": [
+          {
+            "ruleCollectionType": "FirewallPolicyNatRuleCollection",
+            "name": "dnat",
+            "priority": 100,
+            "action": {
+              "type": "DNAT"
+            },
+            "rules": [
+              {
+                "ruleType": "NatRule",
+                "name": "dnat-web",
+                "ipProtocols": [
+                  "TCP"
+                ],
+                "sourceAddresses": [
+                  "*"
+                ],
+                "destinationAddresses": [
+                  "203.0.113.50"
+                ],
+                "destinationPorts": [
+                  "8443"
+                ],
+                "translatedAddress": "10.10.1.10",
+                "translatedPort": "80"
+              }
+            ]
+          },
+          {
+            "ruleCollectionType": "FirewallPolicyFilterRuleCollection",
+            "name": "net",
+            "priority": 200,
+            "action": {
+              "type": "Allow"
+            },
+            "rules": [
+              {
+                "ruleType": "NetworkRule",
+                "name": "dns",
+                "ipProtocols": [
+                  "UDP"
+                ],
+                "sourceAddresses": [
+                  "10.10.0.0/16"
+                ],
+                "destinationAddresses": [
+                  "8.8.8.8"
+                ],
+                "destinationPorts": [
+                  "53"
+                ]
+              }
+            ]
+          },
+          {
+            "ruleCollectionType": "FirewallPolicyFilterRuleCollection",
+            "name": "app",
+            "priority": 300,
+            "action": {
+              "type": "Allow"
+            },
+            "rules": [
+              {
+                "ruleType": "ApplicationRule",
+                "name": "microsoft",
+                "sourceAddresses": [
+                  "10.10.0.0/16"
+                ],
+                "targetFqdns": [
+                  "*.microsoft.com"
+                ],
+                "protocols": [
+                  {
+                    "protocolType": "Https",
+                    "port": 443
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/firewallPolicies', 'fwp-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies",
+      "apiVersion": "2023-11-01",
+      "name": "waf-agw",
+      "location": "[parameters('location')]",
+      "properties": {
+        "policySettings": {
+          "state": "Enabled",
+          "mode": "Prevention"
+        },
+        "managedRules": {
+          "managedRuleSets": [
+            {
+              "ruleSetType": "OWASP",
+              "ruleSetVersion": "3.2"
+            }
+          ]
+        },
+        "customRules": [
+          {
+            "name": "blockBadNet",
+            "priority": 10,
+            "ruleType": "MatchRule",
+            "action": "Block",
+            "matchConditions": [
+              {
+                "matchVariables": [
+                  {
+                    "variableName": "RemoteAddr"
+                  }
+                ],
+                "operator": "IPMatch",
+                "matchValues": [
+                  "198.51.100.0/24"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/FrontDoorWebApplicationFirewallPolicies",
+      "apiVersion": "2022-05-01",
+      "name": "waffdapp",
+      "location": "global",
+      "sku": {
+        "name": "Premium_AzureFrontDoor"
+      },
+      "properties": {
+        "policySettings": {
+          "enabledState": "Enabled",
+          "mode": "Prevention"
+        },
+        "managedRules": {
+          "managedRuleSets": [
+            {
+              "ruleSetType": "Microsoft_DefaultRuleSet",
+              "ruleSetVersion": "2.1",
+              "ruleSetAction": "Block"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2023-11-01",
+      "name": "vnet-app",
+      "location": "[parameters('location')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.10.0.0/16"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "snet-web",
+            "properties": {
+              "addressPrefix": "10.10.1.0/24",
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-web')]"
+              }
+            }
+          },
+          {
+            "name": "snet-agw",
+            "properties": {
+              "addressPrefix": "10.10.2.0/24",
+              "networkSecurityGroup": {
+                "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-agw')]"
+              }
+            }
+          },
+          {
+            "name": "snet-ilb",
+            "properties": {
+              "addressPrefix": "10.10.3.0/24"
+            }
+          },
+          {
+            "name": "snet-pls",
+            "properties": {
+              "addressPrefix": "10.10.4.0/24",
+              "privateLinkServiceNetworkPolicies": "Disabled"
+            }
+          },
+          {
+            "name": "GatewaySubnet",
+            "properties": {
+              "addressPrefix": "10.10.5.0/27"
+            }
+          },
+          {
+            "name": "RouteServerSubnet",
+            "properties": {
+              "addressPrefix": "10.10.6.0/27"
+            }
+          },
+          {
+            "name": "snet-dns-in",
+            "properties": {
+              "addressPrefix": "10.10.7.0/28",
+              "delegations": "[variables('dnsDelegation')]"
+            }
+          },
+          {
+            "name": "snet-dns-out",
+            "properties": {
+              "addressPrefix": "10.10.7.16/28",
+              "delegations": "[variables('dnsDelegation')]"
+            }
+          },
+          {
+            "name": "AzureFirewallSubnet",
+            "properties": {
+              "addressPrefix": "10.10.8.0/26"
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-agw')]",
+        "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-web')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworks",
+      "apiVersion": "2023-11-01",
+      "name": "vnet-spoke2",
+      "location": "[parameters('location')]",
+      "properties": {
+        "addressSpace": {
+          "addressPrefixes": [
+            "10.20.0.0/16"
+          ]
+        },
+        "subnets": [
+          {
+            "name": "snet-spoke2",
+            "properties": {
+              "addressPrefix": "10.20.1.0/24"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2023-11-01",
+      "name": "pip-agw",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "publicIPAllocationMethod": "Static"
+      }
+    },
+    {
+      "type": "Microsoft.Network/publicIPAddresses",
+      "apiVersion": "2023-11-01",
+      "name": "pip-gw",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "publicIPAllocationMethod": "Static"
+      }
+    },
+    {
+      "copy": {
+        "name": "nics",
+        "count": "[length(createArray('10.10.1.10', '10.10.1.11'))]"
+      },
+      "type": "Microsoft.Network/networkInterfaces",
+      "apiVersion": "2023-11-01",
+      "name": "[format('nic-web{0}', add(copyIndex(), 1))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "ipConfigurations": [
+          {
+            "name": "ipconfig1",
+            "properties": {
+              "privateIPAllocationMethod": "Static",
+              "privateIPAddress": "[createArray('10.10.1.10', '10.10.1.11')[copyIndex()]]",
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-app'), '2023-11-01').subnets[0].id]"
+              },
+              "applicationSecurityGroups": [
+                {
+                  "id": "[resourceId('Microsoft.Network/applicationSecurityGroups', 'asg-web')]"
+                }
+              ],
+              "loadBalancerBackendAddressPools": [
+                {
+                  "id": "[resourceId('Microsoft.Network/loadBalancers/backendAddressPools', 'ilb-web', 'pool')]"
+                }
+              ],
+              "applicationGatewayBackendAddressPools": [
+                {
+                  "id": "[resourceId('Microsoft.Network/applicationGateways/backendAddressPools', 'agw-web', 'pool-web')]"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/applicationSecurityGroups', 'asg-web')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "copy": {
+        "name": "vms",
+        "count": "[length(range(0, 2))]"
+      },
+      "type": "Microsoft.Compute/virtualMachines",
+      "apiVersion": "2024-03-01",
+      "name": "[format('vm-web{0}', add(range(0, 2)[copyIndex()], 1))]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "networkProfile": {
+          "networkInterfaces": [
+            {
+              "id": "[resourceId('Microsoft.Network/networkInterfaces', format('nic-web{0}', add(range(0, 2)[copyIndex()], 1)))]"
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/networkInterfaces', format('nic-web{0}', add(range(0, 2)[copyIndex()], 1)))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/loadBalancers",
+      "apiVersion": "2023-11-01",
+      "name": "ilb-web",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard"
+      },
+      "properties": {
+        "frontendIPConfigurations": [
+          {
+            "name": "fe",
+            "properties": {
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-app'), '2023-11-01').subnets[2].id]"
+              },
+              "privateIPAllocationMethod": "Static",
+              "privateIPAddress": "10.10.3.10"
+            }
+          }
+        ],
+        "backendAddressPools": [
+          {
+            "name": "pool"
+          }
+        ],
+        "probes": [
+          {
+            "name": "probe-http",
+            "properties": {
+              "protocol": "Tcp",
+              "port": 80
+            }
+          }
+        ],
+        "loadBalancingRules": [
+          {
+            "name": "http",
+            "properties": {
+              "frontendIPConfiguration": {
+                "id": "[resourceId('Microsoft.Network/loadBalancers/frontendIPConfigurations', 'ilb-web', 'fe')]"
+              },
+              "backendAddressPool": {
+                "id": "[resourceId('Microsoft.Network/loadBalancers/backendAddressPools', 'ilb-web', 'pool')]"
+              },
+              "probe": {
+                "id": "[resourceId('Microsoft.Network/loadBalancers/probes', 'ilb-web', 'probe-http')]"
+              },
+              "protocol": "Tcp",
+              "frontendPort": 80,
+              "backendPort": 80
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/applicationGateways",
+      "apiVersion": "2023-11-01",
+      "name": "agw-web",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "name": "WAF_v2",
+          "tier": "WAF_v2",
+          "capacity": 1
+        },
+        "firewallPolicy": {
+          "id": "[resourceId('Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies', 'waf-agw')]"
+        },
+        "gatewayIPConfigurations": [
+          {
+            "name": "gwip",
+            "properties": {
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-app'), '2023-11-01').subnets[1].id]"
+              }
+            }
+          }
+        ],
+        "frontendIPConfigurations": [
+          {
+            "name": "fe-public",
+            "properties": {
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-agw')]"
+              }
+            }
+          }
+        ],
+        "frontendPorts": [
+          {
+            "name": "port-80",
+            "properties": {
+              "port": 80
+            }
+          }
+        ],
+        "backendAddressPools": [
+          {
+            "name": "pool-web"
+          }
+        ],
+        "backendHttpSettingsCollection": [
+          {
+            "name": "http-80",
+            "properties": {
+              "port": 80,
+              "protocol": "Http"
+            }
+          }
+        ],
+        "httpListeners": [
+          {
+            "name": "listener-http",
+            "properties": {
+              "frontendIPConfiguration": {
+                "id": "[resourceId('Microsoft.Network/applicationGateways/frontendIPConfigurations', 'agw-web', 'fe-public')]"
+              },
+              "frontendPort": {
+                "id": "[resourceId('Microsoft.Network/applicationGateways/frontendPorts', 'agw-web', 'port-80')]"
+              },
+              "protocol": "Http"
+            }
+          }
+        ],
+        "requestRoutingRules": [
+          {
+            "name": "rule-web",
+            "properties": {
+              "ruleType": "Basic",
+              "priority": 100,
+              "httpListener": {
+                "id": "[resourceId('Microsoft.Network/applicationGateways/httpListeners', 'agw-web', 'listener-http')]"
+              },
+              "backendAddressPool": {
+                "id": "[resourceId('Microsoft.Network/applicationGateways/backendAddressPools', 'agw-web', 'pool-web')]"
+              },
+              "backendHttpSettings": {
+                "id": "[resourceId('Microsoft.Network/applicationGateways/backendHttpSettingsCollection', 'agw-web', 'http-80')]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-agw')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]",
+        "[resourceId('Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies', 'waf-agw')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/privateLinkServices",
+      "apiVersion": "2023-11-01",
+      "name": "pls-web",
+      "location": "[parameters('location')]",
+      "properties": {
+        "loadBalancerFrontendIpConfigurations": [
+          {
+            "id": "[reference(resourceId('Microsoft.Network/loadBalancers', 'ilb-web'), '2023-11-01').frontendIPConfigurations[0].id]"
+          }
+        ],
+        "ipConfigurations": [
+          {
+            "name": "nat",
+            "properties": {
+              "privateIPAllocationMethod": "Dynamic",
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-app'), '2023-11-01').subnets[3].id]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/loadBalancers', 'ilb-web')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/azureFirewalls",
+      "apiVersion": "2023-11-01",
+      "name": "fw-app",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "name": "AZFW_VNet",
+          "tier": "Premium"
+        },
+        "firewallPolicy": {
+          "id": "[resourceId('Microsoft.Network/firewallPolicies', 'fwp-app')]"
+        },
+        "ipConfigurations": [
+          {
+            "name": "cfg",
+            "properties": {
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-app'), '2023-11-01').subnets[8].id]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-gw')]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/firewallPolicies', 'fwp-app')]",
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-gw')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworkGateways",
+      "apiVersion": "2023-11-01",
+      "name": "vgw-app",
+      "location": "[parameters('location')]",
+      "properties": {
+        "gatewayType": "Vpn",
+        "vpnType": "RouteBased",
+        "sku": {
+          "name": "VpnGw1AZ",
+          "tier": "VpnGw1AZ"
+        },
+        "ipConfigurations": [
+          {
+            "name": "cfg",
+            "properties": {
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-app'), '2023-11-01').subnets[4].id]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-gw')]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-gw')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualNetworkGateways",
+      "apiVersion": "2023-11-01",
+      "name": "ergw-app",
+      "location": "[parameters('location')]",
+      "properties": {
+        "gatewayType": "ExpressRoute",
+        "sku": {
+          "name": "ErGw1AZ",
+          "tier": "ErGw1AZ"
+        },
+        "ipConfigurations": [
+          {
+            "name": "cfg",
+            "properties": {
+              "subnet": {
+                "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-app'), '2023-11-01').subnets[4].id]"
+              },
+              "publicIPAddress": {
+                "id": "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-gw')]"
+              }
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-gw')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/localNetworkGateways",
+      "apiVersion": "2023-11-01",
+      "name": "lng-branch",
+      "location": "[parameters('location')]",
+      "properties": {
+        "gatewayIpAddress": "198.51.100.10",
+        "localNetworkAddressSpace": {
+          "addressPrefixes": [
+            "192.168.10.0/24"
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Network/connections",
+      "apiVersion": "2023-11-01",
+      "name": "cn-branch",
+      "location": "[parameters('location')]",
+      "properties": {
+        "connectionType": "IPsec",
+        "virtualNetworkGateway1": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworkGateways', 'vgw-app')]",
+          "properties": {}
+        },
+        "localNetworkGateway2": {
+          "id": "[resourceId('Microsoft.Network/localNetworkGateways', 'lng-branch')]",
+          "properties": {}
+        },
+        "sharedKey": "[parameters('vpnSharedKey')]",
+        "ipsecPolicies": [
+          {
+            "saLifeTimeSeconds": 27000,
+            "saDataSizeKilobytes": 102400000,
+            "ipsecEncryption": "AES256",
+            "ipsecIntegrity": "SHA256",
+            "ikeEncryption": "AES256",
+            "ikeIntegrity": "SHA256",
+            "dhGroup": "DHGroup14",
+            "pfsGroup": "PFS14"
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/localNetworkGateways', 'lng-branch')]",
+        "[resourceId('Microsoft.Network/virtualNetworkGateways', 'vgw-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/expressRouteCircuits",
+      "apiVersion": "2023-11-01",
+      "name": "erc-hq",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Premium_MeteredData",
+        "tier": "Premium",
+        "family": "MeteredData"
+      },
+      "properties": {
+        "serviceProviderProperties": {
+          "serviceProviderName": "Equinix",
+          "peeringLocation": "Amsterdam",
+          "bandwidthInMbps": 1000
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Network/expressRouteCircuits/peerings",
+      "apiVersion": "2023-11-01",
+      "name": "[format('{0}/{1}', 'erc-hq', 'AzurePrivatePeering')]",
+      "properties": {
+        "peeringType": "AzurePrivatePeering",
+        "peerASN": 65020,
+        "primaryPeerAddressPrefix": "172.16.0.0/30",
+        "secondaryPeerAddressPrefix": "172.16.0.4/30",
+        "vlanId": 100
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/expressRouteCircuits', 'erc-hq')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/connections",
+      "apiVersion": "2023-11-01",
+      "name": "cn-er",
+      "location": "[parameters('location')]",
+      "properties": {
+        "connectionType": "ExpressRoute",
+        "virtualNetworkGateway1": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworkGateways', 'ergw-app')]",
+          "properties": {}
+        },
+        "peer": {
+          "id": "[resourceId('Microsoft.Network/expressRouteCircuits', 'erc-hq')]"
+        },
+        "expressRouteGatewayBypass": true
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/expressRouteCircuits', 'erc-hq')]",
+        "[resourceId('Microsoft.Network/virtualNetworkGateways', 'ergw-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualHubs",
+      "apiVersion": "2023-11-01",
+      "name": "rs-app",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": "Standard",
+        "allowBranchToBranchTraffic": true
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualHubs/ipConfigurations",
+      "apiVersion": "2023-11-01",
+      "name": "[format('{0}/{1}', 'rs-app', 'ipconfig1')]",
+      "properties": {
+        "subnet": {
+          "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-app'), '2023-11-01').subnets[5].id]"
+        },
+        "publicIPAddress": {
+          "id": "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-gw')]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-gw')]",
+        "[resourceId('Microsoft.Network/virtualHubs', 'rs-app')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualHubs/bgpConnections",
+      "apiVersion": "2023-11-01",
+      "name": "[format('{0}/{1}', 'rs-app', 'peer-web1')]",
+      "properties": {
+        "peerIp": "10.10.1.10",
+        "peerAsn": 65030
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualHubs', 'rs-app')]",
+        "[resourceId('Microsoft.Network/virtualHubs/ipConfigurations', 'rs-app', 'ipconfig1')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/dnsResolvers",
+      "apiVersion": "2022-07-01",
+      "name": "dnspr-app",
+      "location": "[parameters('location')]",
+      "properties": {
+        "virtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/dnsResolvers/inboundEndpoints",
+      "apiVersion": "2022-07-01",
+      "name": "[format('{0}/{1}', 'dnspr-app', 'in')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "ipConfigurations": [
+          {
+            "subnet": {
+              "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-app'), '2023-11-01').subnets[6].id]"
+            },
+            "privateIpAllocationMethod": "Static",
+            "privateIpAddress": "10.10.7.4"
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/dnsResolvers', 'dnspr-app')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/dnsResolvers/outboundEndpoints",
+      "apiVersion": "2022-07-01",
+      "name": "[format('{0}/{1}', 'dnspr-app', 'out')]",
+      "location": "[parameters('location')]",
+      "properties": {
+        "subnet": {
+          "id": "[reference(resourceId('Microsoft.Network/virtualNetworks', 'vnet-app'), '2023-11-01').subnets[7].id]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/dnsResolvers', 'dnspr-app')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/dnsForwardingRulesets",
+      "apiVersion": "2022-07-01",
+      "name": "rs-corp",
+      "location": "[parameters('location')]",
+      "properties": {
+        "dnsResolverOutboundEndpoints": [
+          {
+            "id": "[resourceId('Microsoft.Network/dnsResolvers/outboundEndpoints', 'dnspr-app', 'out')]"
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/dnsResolvers/outboundEndpoints', 'dnspr-app', 'out')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/dnsForwardingRulesets/forwardingRules",
+      "apiVersion": "2022-07-01",
+      "name": "[format('{0}/{1}', 'rs-corp', 'corp')]",
+      "properties": {
+        "domainName": "corp.contoso.com.",
+        "targetDnsServers": [
+          {
+            "ipAddress": "192.168.10.53",
+            "port": 53
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/dnsForwardingRulesets', 'rs-corp')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/dnsForwardingRulesets/virtualNetworkLinks",
+      "apiVersion": "2022-07-01",
+      "name": "[format('{0}/{1}', 'rs-corp', 'link-app')]",
+      "properties": {
+        "virtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/dnsForwardingRulesets', 'rs-corp')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-01-01",
+      "name": "stpocketweb",
+      "location": "[parameters('location')]",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "kind": "StorageV2"
+    },
+    {
+      "type": "Microsoft.Network/trafficmanagerprofiles",
+      "apiVersion": "2022-04-01",
+      "name": "tm-app",
+      "location": "global",
+      "properties": {
+        "trafficRoutingMethod": "Priority",
+        "dnsConfig": {
+          "relativeName": "pocket-app",
+          "ttl": 30
+        },
+        "monitorConfig": {
+          "protocol": "HTTP",
+          "port": 80,
+          "path": "/"
+        },
+        "endpoints": [
+          {
+            "name": "agw",
+            "type": "Microsoft.Network/trafficManagerProfiles/azureEndpoints",
+            "properties": {
+              "targetResourceId": "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-agw')]",
+              "endpointStatus": "Enabled",
+              "priority": 1
+            }
+          },
+          {
+            "name": "dr",
+            "type": "Microsoft.Network/trafficManagerProfiles/externalEndpoints",
+            "properties": {
+              "target": "dr.contoso.com",
+              "endpointStatus": "Enabled",
+              "priority": 2
+            }
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/publicIPAddresses', 'pip-agw')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Cdn/profiles",
+      "apiVersion": "2023-05-01",
+      "name": "fd-app",
+      "location": "global",
+      "sku": {
+        "name": "Premium_AzureFrontDoor"
+      }
+    },
+    {
+      "type": "Microsoft.Cdn/profiles/afdEndpoints",
+      "apiVersion": "2023-05-01",
+      "name": "[format('{0}/{1}', 'fd-app', 'pocket-app')]",
+      "location": "global",
+      "properties": {
+        "enabledState": "Enabled"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Cdn/profiles', 'fd-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Cdn/profiles/originGroups",
+      "apiVersion": "2023-05-01",
+      "name": "[format('{0}/{1}', 'fd-app', 'web')]",
+      "properties": {
+        "loadBalancingSettings": {
+          "sampleSize": 4,
+          "successfulSamplesRequired": 3
+        },
+        "healthProbeSettings": {
+          "probePath": "/",
+          "probeRequestType": "HEAD",
+          "probeProtocol": "Https",
+          "probeIntervalInSeconds": 100
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Cdn/profiles', 'fd-app')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Cdn/profiles/originGroups/origins",
+      "apiVersion": "2023-05-01",
+      "name": "[format('{0}/{1}/{2}', 'fd-app', 'web', 'storage')]",
+      "properties": {
+        "hostName": "stpocketweb.blob.core.windows.net",
+        "originHostHeader": "stpocketweb.blob.core.windows.net",
+        "priority": 1,
+        "weight": 1000,
+        "enabledState": "Enabled"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Cdn/profiles/originGroups', 'fd-app', 'web')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Cdn/profiles/afdEndpoints/routes",
+      "apiVersion": "2023-05-01",
+      "name": "[format('{0}/{1}/{2}', 'fd-app', 'pocket-app', 'default')]",
+      "properties": {
+        "originGroup": {
+          "id": "[resourceId('Microsoft.Cdn/profiles/originGroups', 'fd-app', 'web')]"
+        },
+        "patternsToMatch": [
+          "/*"
+        ],
+        "forwardingProtocol": "HttpsOnly",
+        "supportedProtocols": [
+          "Https"
+        ],
+        "linkToDefaultDomain": "Enabled",
+        "httpsRedirect": "Enabled"
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Cdn/profiles/afdEndpoints', 'fd-app', 'pocket-app')]",
+        "[resourceId('Microsoft.Cdn/profiles/originGroups', 'fd-app', 'web')]",
+        "[resourceId('Microsoft.Cdn/profiles/originGroups/origins', 'fd-app', 'web', 'storage')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Cdn/profiles/securityPolicies",
+      "apiVersion": "2023-05-01",
+      "name": "[format('{0}/{1}', 'fd-app', 'waf')]",
+      "properties": {
+        "parameters": {
+          "type": "WebApplicationFirewall",
+          "wafPolicy": {
+            "id": "[resourceId('Microsoft.Network/FrontDoorWebApplicationFirewallPolicies', 'waffdapp')]"
+          },
+          "associations": [
+            {
+              "domains": [
+                {
+                  "id": "[resourceId('Microsoft.Cdn/profiles/afdEndpoints', 'fd-app', 'pocket-app')]"
+                }
+              ],
+              "patternsToMatch": [
+                "/*"
+              ]
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Cdn/profiles', 'fd-app')]",
+        "[resourceId('Microsoft.Cdn/profiles/afdEndpoints', 'fd-app', 'pocket-app')]",
+        "[resourceId('Microsoft.Network/FrontDoorWebApplicationFirewallPolicies', 'waffdapp')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualWans",
+      "apiVersion": "2023-11-01",
+      "name": "vwan-pocket",
+      "location": "[parameters('location')]",
+      "properties": {
+        "type": "Standard"
+      }
+    },
+    {
+      "type": "Microsoft.Network/virtualHubs",
+      "apiVersion": "2023-11-01",
+      "name": "hub-weu",
+      "location": "[parameters('location')]",
+      "properties": {
+        "addressPrefix": "10.200.0.0/23",
+        "sku": "Standard",
+        "virtualWan": {
+          "id": "[resourceId('Microsoft.Network/virtualWans', 'vwan-pocket')]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualWans', 'vwan-pocket')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualHubs/hubVirtualNetworkConnections",
+      "apiVersion": "2023-11-01",
+      "name": "[format('{0}/{1}', 'hub-weu', 'conn-spoke2')]",
+      "properties": {
+        "remoteVirtualNetwork": {
+          "id": "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke2')]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualHubs', 'hub-weu')]",
+        "[resourceId('Microsoft.Network/virtualNetworks', 'vnet-spoke2')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/azureFirewalls",
+      "apiVersion": "2023-11-01",
+      "name": "fw-hub",
+      "location": "[parameters('location')]",
+      "properties": {
+        "sku": {
+          "name": "AZFW_Hub",
+          "tier": "Standard"
+        },
+        "virtualHub": {
+          "id": "[resourceId('Microsoft.Network/virtualHubs', 'hub-weu')]"
+        },
+        "hubIPAddresses": {
+          "publicIPs": {
+            "count": 1
+          }
+        },
+        "firewallPolicy": {
+          "id": "[resourceId('Microsoft.Network/firewallPolicies', 'fwp-base')]"
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/firewallPolicies', 'fwp-base')]",
+        "[resourceId('Microsoft.Network/virtualHubs', 'hub-weu')]"
+      ]
+    },
+    {
+      "type": "Microsoft.Network/virtualHubs/routingIntent",
+      "apiVersion": "2023-11-01",
+      "name": "[format('{0}/{1}', 'hub-weu', 'intent')]",
+      "properties": {
+        "routingPolicies": [
+          {
+            "name": "internet",
+            "destinations": [
+              "Internet"
+            ],
+            "nextHop": "[resourceId('Microsoft.Network/azureFirewalls', 'fw-hub')]"
+          },
+          {
+            "name": "private",
+            "destinations": [
+              "PrivateTraffic"
+            ],
+            "nextHop": "[resourceId('Microsoft.Network/azureFirewalls', 'fw-hub')]"
+          }
+        ]
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualHubs', 'hub-weu')]",
+        "[resourceId('Microsoft.Network/azureFirewalls', 'fw-hub')]"
+      ]
+    }
+  ]
+}
