@@ -1,6 +1,6 @@
 # Pocket Cloud: Overview
 
-> NOTE: This document uses ASD-STE100 Simplified Technical English.
+> NOTE: This document uses ASD-STE100 Simplified Technical English. See also [DESIGN.md](DESIGN.md) (why each part was chosen) and [SECURITY-FAQ.md](SECURITY-FAQ.md) (the security controls as short answers).
 
 ## 1. Purpose
 
