@@ -188,7 +188,9 @@
       if (r.existing) continue; // only Bicep declares existing resources; ARM refers to them by ID
       r = { ...r }; delete r.sym;
       const deps = new Map(), parent = r.parent, scope = r.scope;
-      delete r.parent; delete r.scope;
+      for (const d of r.$armDependsOn || []) deps.set(`[${armId(d)}]`, 1); // ARM only: Bicep sees the dependency in the expression that uses it
+      for (const d of r.$dependsOn || []) deps.set(`[${armId(d)}]`, 1);     // both: an order that no reference shows
+      delete r.parent; delete r.scope; delete r.$armDependsOn; delete r.$dependsOn;
       if (parent) {
         r.name = parent.name instanceof Expr ? new Expr(`format('{0}/{1}', ${parent.name.arm}, ${armStr(r.name)})`, null) : `${parent.name}/${r.name}`;
         if (!parent.existing) deps.set(`[${armId(parent)}]`, 1); // a parent outside the template (an existing VNet) is not a dependency
@@ -220,6 +222,7 @@
     if (v instanceof Multiline && !v.s.includes("'''")) return "'''\n" + v.s + "'''"; // no escapes and no ${} inside ''' strings
     if (v instanceof Param) { params.set(v.name, v); return v.name; }
     if (v instanceof Expr) return v.bicep;
+    if (v instanceof Raw) return v.s; // only the dependsOn list of the canvas export
     if (typeof v === 'boolean') return v ? 'true' : 'false';
     if (typeof v === 'number') return String(v);
     if (isStr(v)) return bicepStr(str(v));
@@ -239,7 +242,9 @@
     for (let r of res.arm(v)) {
       r = { ...r };
       const { sym, type, apiVersion, existing } = r;
-      delete r.sym; delete r.type; delete r.apiVersion; delete r.existing;
+      const after = r.$dependsOn;
+      delete r.sym; delete r.type; delete r.apiVersion; delete r.existing; delete r.$armDependsOn; delete r.$dependsOn;
+      if (after?.length) r.dependsOn = new Raw('[\n' + after.map(d => `    ${d.sym}\n`).join('') + '  ]'); // Bicep takes resource symbols here
       if (existing) { blocks.push(`resource ${sym} '${type}@${apiVersion}' existing = {\n  name: ${bicepStr(r.name)}\n}\n`); continue; }
       blocks.push(`resource ${sym} '${type}@${apiVersion}' = ${bic(r, 0, params)}\n`);
     }
@@ -1280,7 +1285,10 @@ provider "azurerm" {
   ];
   const defaults = res => Object.fromEntries(res.fields.map(f => [f.key, f.default]));
 
-  const api = { FORMATS, EXTENSIONS, CATALOG, validate, generate, armTemplate, defaults, pyJson, util: { repr, net4, uuid5url } };
+  // Render a resource set that is not in the catalog (the canvas export): res = { arm(v), tf(v), scope?, warn? }, v = { rg, location }.
+  const render = (res, v, formats) => Object.fromEntries(formats.map(f => [f, ({ Terraform: terraform, Bicep: bicep, ARM: armJson })[f](res, v)]));
+  const api = { FORMATS, EXTENSIONS, CATALOG, validate, generate, armTemplate, defaults, pyJson, render, model: { Ref, Param, Expr, Raw, Block, Multiline },
+    util: { repr, net4, uuid5url, armStr, bicepStr, tfLabel, SSH_KEY, SQL_PW, IMAGES, TF_CLIENT } };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.PocketIac = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

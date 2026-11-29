@@ -14,6 +14,7 @@ The tool does these jobs:
 - Draw VNets, AWS VPCs, subnets, policies and services on a canvas. Trace packets and read the Advisor.
 - Create a resource from a goose-style form. The tool adds it to the canvas and shows its Terraform, Bicep and ARM code. The form has 25 resources: the 15 goose resources, and 10 network resources such as subnets, firewalls, gateways and load balancers.
 - Import Terraform (`.tf`), Bicep (`.bicep`) or ARM (`.json`) files. The tool adds their networks and resources to the canvas.
+- Export the Azure items on the canvas as one Terraform, Bicep or ARM template.
 - Load seven preset labs with expected test results.
 
 The tool is a simulation. It does not connect to Azure or AWS, and it does not deploy anything.
@@ -29,6 +30,7 @@ The tool is a simulation. It does not connect to Azure or AWS, and it does not d
 | `scenarios.js` | Seven preset labs | None |
 | `iac.js` | Resource catalog, form validation, Terraform, Bicep and ARM writers. A port of `goose_iac_portal/iac.py`. | None |
 | `importer.js` | Reads Terraform, Bicep and ARM files and makes canvas items | None |
+| `exporter.js` | Writes the Azure items on the canvas as one Terraform, Bicep and ARM template, through the `iac.js` writers | None |
 | `test/*.test.js` | Unit tests for the engine, labs, code writers and importer | Reads files in `test/` |
 | `tools/check-real-tools.js` | Builds each builder resource and variant with the real tools: `az bicep build`, `az bicep decompile` and, when it is installed, `terraform validate` | Writes to a temporary folder. Starts `az` and `terraform`. |
 | `test/golden_iac.json.gz` | Output of the Python original for 2449 inputs. `test/iac.test.js` compares the port with it. | None |
@@ -119,7 +121,20 @@ NOTE: The Resource Group, Public IP Address, Log Analytics, Sentinel and alert r
 3. Read the import report in the **IaC** tab. It lists the items it added and the items it skipped.
 4. Read the **Advisor** tab, then trace packets.
 
-### 6.4 Typical workflow
+### 6.4 Export the canvas
+
+1. Click **Export IaC** in the top bar. You can also click **Export canvas** in the **IaC** tab.
+2. If necessary, change the **Resource group** and the **Location**. A blank location means the region of the first VNet.
+3. Read the export report. It lists the items that the template does not contain, and why.
+4. Select a code tab. Click **Copy** or **Save…**.
+
+NOTE: The template contains the Azure items only. AWS items, internet hosts, P2S clients, on-premises servers, AVNM and Global Reach are not in it. The report says which items it skipped.
+
+NOTE: One template has one location. If the VNets on the canvas are in different regions, the report says which VNets move.
+
+NOTE: Passwords, VPN shared keys, the SSH key and the ExpressRoute provider are deploy-time parameters. The canvas values of the VPN keys are not copied.
+
+### 6.5 Typical workflow
 
 ```mermaid
 flowchart TD
@@ -128,7 +143,7 @@ flowchart TD
   c["3. Read the Advisor tab"]
   d["4. Trace a packet<br/>Traffic panel"]
   e["5. Change one setting<br/>and trace again"]
-  f["6. Save the code<br/>main.tf, main.bicep, main.json"]
+  f["6. Export the canvas<br/>main.tf, main.bicep, main.json"]
   a --> b --> c --> d --> e --> d
   e --> f
 ```
@@ -189,7 +204,27 @@ NOTE: A transit gateway with default route table association or propagation gets
 
 NOTE: Azure runs firewall rule collection groups by group priority, then collections by their priority. When a policy has more than one group, the importer sets each rule priority to group priority × 100000 + collection priority, so the order stays the same.
 
-### 7.3 Code writers
+### 7.3 Canvas export
+
+`exportTopology()` in `exporter.js` makes the same resource model that the builder makes. Thus the `iac.js` writers render it with the same escape rules:
+
+1. It gives each item an Azure name. It replaces characters that Azure does not permit and makes each name unique for its resource type. A storage account name gets lowercase letters and numbers only.
+2. It writes one or more resources for each item. For example, a VM becomes a NIC, a VM and a public IP. A firewall policy gets one rule collection group.
+3. Subnets are inside their VNet in ARM and Bicep, and separate `azurerm_subnet` resources in Terraform.
+4. Private DNS zone names and Azure service host names use `environment()`. Thus the Bicep linter does not report hard-coded cloud host names.
+
+```mermaid
+flowchart LR
+  canvas["Canvas items"] --> exp["exporter.js<br/>exportTopology()"]
+  exp -- "Ref, Param, Expr, Block" --> writers["iac.js<br/>Terraform, Bicep, ARM writers"]
+  writers --> code["main.tf, main.bicep, main.json"]
+  code -- "test only" --> imp["importer.js"]
+  imp --> canvas2["Canvas items again"]
+```
+
+The test does a round trip: it exports each lab, imports the code again and runs the lab flows on the result. The flows must give the same result as on the original canvas. Seven flows are different by design, because they use items that are not exported.
+
+### 7.4 Code writers
 
 `iac.js` is a line-by-line port of `iac.py` from the Goose IaC Portal. Each resource has one `arm()` function, and the ARM and Bicep writers both use it. Thus ARM and Bicep always describe the same resources. Each resource also has a `tf()` function for Terraform. Small helpers copy Python behaviour, for example `repr()`, `json.dumps()`, `ipaddress` error text and `uuid5()`. Thus the error messages and the Sentinel rule IDs are the same as in the original.
 
@@ -211,6 +246,7 @@ The suite has these parts:
 | `iac.test.js` | The port gives the same code and errors as the Python original for 2449 inputs |
 | `iac-network-edge.test.js` | Field limits, the structure of the generated code (each `dependsOn` and symbol exists), free text that stays literal, and the VPN key that stays a parameter |
 | `iac-network.test.js` | Field rules of the networking resources. A hub network built form by form: at each step Terraform, Bicep and ARM give the same items, and traces follow Azure rules. |
+| `exporter.test.js` | Export of each lab, the test networks and a canvas with every PaaS kind. All three formats import to the same items, the fields stay the same, and the lab flows give the same result. |
 | `importer-types.test.js` | Edge cases for each imported Azure and AWS resource type, and a check that no VPN shared key reaches the items |
 | `importer-edge.test.js` | Edge cases for each format, the item map and random damage to the fixtures |
 | `importer.test.js` | One network as Terraform, Bicep and compiled ARM gives the same items. Traces on the result follow Azure and AWS rules. Bad and hostile files give an error, not a crash. |
@@ -219,7 +255,7 @@ The Python original was checked with `terraform validate`, `terraform fmt -check
 
 To check the builder output with the real tools, do this command: `node tools/check-real-tools.js`. The script runs `terraform` only when it is on the PATH.
 
-On 2026-11-28 the script checked 47 variants of all 25 resources, with these results:
+On 2026-11-28 and 2026-11-29 the script checked 47 variants of all 25 resources. It also checked the canvas export of the 7 labs, the 2 Azure test networks and a canvas with every PaaS kind. The results:
 
 | Tool | Result |
 |---|---|
@@ -257,6 +293,11 @@ The tool has no server, no credentials and no network calls. The risks are untru
 
 | Control | Where | Result |
 |---|---|---|
+| Canvas names become Azure names | `exporter.js` `info()`, `clean()`, `rn()` | A name in the export has only the characters that Azure permits, so canvas text cannot add code or change a reference. |
+| Canvas secrets are not exported | `exporter.js` `param()` | VPN keys, the SQL password and the SSH key are secure deploy-time parameters. The canvas VPN keys are not copied. |
+| Options checked in the exporter | `exporter.js` `exportTopology()`, and `ui.js` `exportCanvas()` | A resource group or location with a quote or a line break is rejected. It cannot break out of the Bicep header comment. |
+| Lookup tables use own keys only | `exporter.js` `own()` | Canvas text such as `constructor` finds no table entry. |
+| Linear time on a large canvas | `exporter.js` `info()` label counter, `asgIdx`, `itemIdx` | 4000 similar names export in about 0.1 s. |
 | The SQL password and SSH key are deploy-time parameters | `iac.js` `SQL_PW`, `SSH_KEY` | Secrets are never in the code. |
 | HCL escapes | `iac.js` `q()`, `tpl()` | `"`, `\`, `${` and `%{` become plain text. |
 | Bicep escapes | `iac.js` `bicepStr()` | `'`, `\` and `${` become plain text. |

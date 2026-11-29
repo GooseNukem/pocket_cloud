@@ -110,7 +110,7 @@ test('the builder makes a working hub network on the canvas', () => {
   assert.deepEqual([get('branch').type, get('branch').publicIp, get('branch').addressSpace], ['onprem', '198.51.100.10', '192.168.10.0/24']);
   assert.equal(get('vgw-hub-to-branch').sharedKey, get('branch').vpnSharedKey); // a placeholder on both ends, never a real key
   assert.deepEqual([get('lb-app').kind, get('lb-app').ip, get('lb-app').backends], ['Internal', '10.0.2.10', [get('vm-app').id]]);
-  assert.deepEqual([get('agw-app').sku, get('agw-app').rules[0].backends], ['WAF_v2', '10.0.1.4, app.contoso.com']);
+  assert.deepEqual([get('agw-app').sku, get('agw-app').rules[0].backends], ['WAF_v2', 'vm-app, app.contoso.com']); // 10.0.1.4 is vm-app
   assert.equal(get('agw-app-waf').mode, 'Detection');
   assert.deepEqual([get('pe-st').target, get('pe-st').dnsZone], [get('stpocket123').id, get('privatelink.blob.core.windows.net').id]);
   assert.deepEqual(get('privatelink.blob.core.windows.net').links, [get('vnet-hub').id]);

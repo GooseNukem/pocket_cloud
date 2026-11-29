@@ -1,0 +1,27 @@
+{
+  "items": [
+    { "id": "v", "type": "vnet", "name": "vnet-paas", "region": "westeurope", "addressSpace": "10.30.0.0/16", "x": 20, "y": 20 },
+    { "id": "s-app", "type": "subnet", "name": "snet-app", "parent": "v", "prefix": "10.30.1.0/24", "serviceEndpoints": ["Storage"], "privateSubnet": true },
+    { "id": "s-pe", "type": "subnet", "name": "snet-pe", "parent": "v", "prefix": "10.30.2.0/24" },
+    { "id": "s-gw", "type": "subnet", "name": "GatewaySubnet", "parent": "v", "prefix": "10.30.3.0/27" },
+    { "id": "vm", "type": "vm", "name": "vm-app", "subnet": "s-app", "ip": "10.30.1.10" },
+    { "id": "st", "type": "paas", "name": "stpaascanvas", "kind": "Storage", "fqdn": "stpaascanvas.blob.core.windows.net", "publicNetworkAccess": "SelectedNetworks", "allowedSubnets": ["s-app"], "allowedIps": "203.0.113.0/24", "x": 400, "y": 20 },
+    { "id": "sql", "type": "paas", "name": "sql-paas-canvas", "kind": "SQL", "fqdn": "sql-paas-canvas.database.windows.net", "publicNetworkAccess": "Disabled", "x": 400, "y": 80 },
+    { "id": "kv", "type": "paas", "name": "kv-paas-canvas", "kind": "KeyVault", "fqdn": "kv-paas-canvas.vault.azure.net", "publicNetworkAccess": "Disabled", "x": 400, "y": 140 },
+    { "id": "web", "type": "paas", "name": "app-paas-canvas", "kind": "AppService", "fqdn": "app-paas-canvas.azurewebsites.net", "publicNetworkAccess": "Enabled", "x": 400, "y": 200 },
+    { "id": "z-blob", "type": "privateDnsZone", "name": "privatelink.blob.core.windows.net", "links": ["v"], "records": [] },
+    { "id": "z-sql", "type": "privateDnsZone", "name": "privatelink.database.windows.net", "links": ["v"], "records": [] },
+    { "id": "z-kv", "type": "privateDnsZone", "name": "privatelink.vaultcore.azure.net", "links": ["v"], "records": [] },
+    { "id": "z-web", "type": "privateDnsZone", "name": "privatelink.azurewebsites.net", "links": ["v"], "records": [] },
+    { "id": "pe-st", "type": "privateEndpoint", "name": "pe-st", "subnet": "s-pe", "ip": "10.30.2.4", "target": "st", "dnsZone": "z-blob", "approved": true },
+    { "id": "pe-sql", "type": "privateEndpoint", "name": "pe-sql", "subnet": "s-pe", "ip": "10.30.2.5", "target": "sql", "dnsZone": "z-sql", "approved": true },
+    { "id": "pe-kv", "type": "privateEndpoint", "name": "pe-kv", "subnet": "s-pe", "ip": "10.30.2.6", "target": "kv", "dnsZone": "z-kv", "approved": true },
+    { "id": "pe-web", "type": "privateEndpoint", "name": "pe-web", "subnet": "s-pe", "ip": "10.30.2.7", "target": "web", "dnsZone": "z-web", "approved": true },
+    { "id": "ergw", "type": "erGateway", "name": "ergw-paas", "subnet": "s-gw", "ip": "10.30.3.4", "sku": "ErGw2AZ" },
+    { "id": "erc", "type": "erCircuit", "name": "erc-paas", "sku": "Standard", "bandwidth": "200 Mbps", "provisioned": true, "privatePeering": false, "microsoftPeering": false, "routeFilter": false, "x": 700, "y": 20 },
+    { "id": "erconn", "type": "erConnection", "name": "erconn-paas", "gateway": "ergw", "circuit": "erc", "fastPath": false },
+    { "id": "tm", "type": "trafficManager", "name": "tm-paas", "fqdn": "tm-paas.trafficmanager.net", "method": "Weighted", "x": 700, "y": 120,
+      "endpoints": [ { "target": "app-paas-canvas", "priority": 1, "weight": 3, "region": "westeurope", "enabled": true, "healthy": true },
+                     { "target": "backup.contoso.com", "priority": 2, "weight": 1, "region": "eastus", "enabled": true, "healthy": true } ] }
+  ]
+}

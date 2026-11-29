@@ -1139,7 +1139,10 @@
     const membersOf = k => [...(poolVms.get(k) || [])];
     let byIpMap = null, byFqdnMap = null;
     const vmAt = ip => { if (!byIpMap) byIpMap = new Map(ctx.items.filter(i => i.type === 'vm' && i.ip).map(i => [i.ip, i])); return byIpMap.get(ip); };
-    const itemAt = fqdn => { if (!byFqdnMap) byFqdnMap = new Map(ctx.items.filter(i => typeof i.fqdn === 'string').map(i => [lc(i.fqdn), i])); return byFqdnMap.get(lc(fqdn)); };
+    const itemAt = host => { // a host name or public IP -> the item that owns it (a Front Door origin)
+      if (!byFqdnMap) { byFqdnMap = new Map(); for (const i of ctx.items) for (const h of [i.fqdn, i.publicIp]) if (typeof h === 'string' && h && !byFqdnMap.has(lc(h))) byFqdnMap.set(lc(h), i); }
+      return byFqdnMap.get(lc(host));
+    };
 
     // NICs and public IPs that a VM, firewall, Bastion or gateway uses are drawn as that item's IP fields.
     const used = new Set(), cfgs = r => (Array.isArray(r?.props.ipConfigurations) ? r.props.ipConfigurations : []);
@@ -1318,7 +1321,8 @@
         const b = named('backendAddressPools', v);
         if (!b) return '';
         const vms = membersOf('ag|' + lc(`${name}/${b.name}`));
-        return [...arr(P(b).backendAddresses).map(x => str(x?.ipAddress) || str(x?.fqdn)).filter(Boolean), ...vms.map(x => x.name)].join(', ');
+        // an address that belongs to a VM on the canvas is written as the VM name, as on a hand-made canvas
+        return [...arr(P(b).backendAddresses).map(x => (str(x?.ipAddress) && vmAt(x.ipAddress)?.name) || str(x?.ipAddress) || str(x?.fqdn)).filter(Boolean), ...vms.map(x => x.name)].join(', ');
       };
       const port = v => num(P(named('backendHttpSettingsCollection', v)).port) ?? 80;
       const listeners = kids(r, 'httpListeners').map(l => { const q = P(l); return { name: str(l.name), port: num(P(named('frontendPorts', q.frontendPort?.id)).port) ?? 80,
@@ -1449,7 +1453,7 @@
       const eps = ['endpoints', 'azureEndpoints', 'externalEndpoints', 'nestedEndpoints'].flatMap(k => kids(r, k));
       add('trafficManager', { name: last(r.name), fqdn: typeof r.props.dnsConfig?.relativeName === 'string' ? `${lc(r.props.dnsConfig.relativeName)}.trafficmanager.net` : undefined,
         method: opt(r.props.trafficRoutingMethod, ['Priority', 'Weighted', 'Performance', 'Geographic']), endpoints: eps.map(e => { const q = P(e), tr = recOf(q.targetResourceId);
-          return { target: str(q.target) || (tr && (pipOwner.get(tr) || find(q.targetResourceId))?.name) || lastOf(q.targetResourceId), priority: num(q.priority) ?? 1, weight: num(q.weight) ?? 1,
+          return { target: (str(q.target) && itemAt(q.target)?.name) || str(q.target) || (tr && (pipOwner.get(tr) || find(q.targetResourceId))?.name) || lastOf(q.targetResourceId), priority: num(q.priority) ?? 1, weight: num(q.weight) ?? 1,
             region: opt(lc(q.endpointLocation).replace(/\s/g, ''), TM_REGIONS) || '', enabled: q.endpointStatus !== 'Disabled', healthy: true }; }) }, r);
     }
     // AWS links

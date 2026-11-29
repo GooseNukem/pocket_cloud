@@ -18,6 +18,7 @@
   <input type="file" id="file" accept=".json,application/json" hidden>
   <button type="button" id="importIac" title="Import Terraform, Bicep or ARM files as canvas items">Import IaC</button>
   <input type="file" id="iacfile" accept=".tf,.bicep,.json" multiple hidden>
+  <button type="button" id="exportIac" title="Write the Azure items on the canvas as Terraform, Bicep and ARM">Export IaC</button>
   <span id="msg" role="status" aria-live="polite"></span>
 </header>
 
@@ -74,6 +75,7 @@
 <script src="scenarios.js"></script>
 <script src="iac.js"></script>
 <script src="importer.js"></script>
+<script src="exporter.js"></script>
 <script src="ui.js"></script>
 </body>
 </html>

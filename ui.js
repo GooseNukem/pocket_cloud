@@ -2,7 +2,7 @@
    SECURITY: topology data is untrusted (JSON import). Never put it in innerHTML; build DOM with el()/textContent only. */
 (function () {
   'use strict';
-  const E = window.AzEngine, SC = E.SCHEMA, LABS = window.AzScenarios, U = E.util, KEY = 'azpt.topo', I = window.PocketIac, IMP = window.PocketImport;
+  const E = window.AzEngine, SC = E.SCHEMA, LABS = window.AzScenarios, U = E.util, KEY = 'azpt.topo', I = window.PocketIac, IMP = window.PocketImport, EXP = window.PocketExport;
   const NS = 'http://www.w3.org/2000/svg';
   const $ = id => document.getElementById(id);
   const n = v => +v || 0;
@@ -611,6 +611,17 @@
     }
     report(out, `Honk! ${formats.length ? `${formats.join(', ')} ready. ` : ''}${$('iac-canvas').checked ? `${made} item(s) added to the canvas.` : ''}`, notes, false);
   }
+  // Export the whole canvas. The names go into the code, so they are checked here as Azure checks them.
+  function exportCanvas() {
+    const out = $('iac-export-report'), rg = $('iac-x-rg').value.trim(), loc = $('iac-x-loc').value.trim();
+    if (!/^[A-Za-z0-9_.()-]{0,89}[A-Za-z0-9_()-]$/.test(rg)) return report(out, 'Resource group: 1-90 letters, numbers, _ . ( ) -; do not end with .', [], true);
+    if (loc && !/^[a-z0-9]{2,40}$/.test(loc)) return report(out, 'Location: an Azure region short name, such as westeurope (blank = the region of the first VNet).', [], true);
+    try {
+      const r = EXP.exportTopology(topo, { rg, location: loc || undefined });
+      iacState.code = r.code; showCode();
+      report(out, `Exported ${r.exported} canvas item(s) as Terraform, Bicep and ARM. Use the code tabs below to copy or save it.`, r.notes, !r.exported);
+    } catch (er) { report(out, 'Export failed: ' + er.message, [], true); }
+  }
   function drawIac() {
     const pick = h('select', { id: 'iac-res', 'aria-label': 'Resource type', change: e => pickRes(I.CATALOG[+e.target.value]) });
     for (const cat of [...new Set(I.CATALOG.map(r => r.category))])
@@ -629,6 +640,12 @@
       h('p', { class: 'hint' }, 'Adds the networks, subnets, policies and resources in the files to the canvas. Select all .tf files of one module together.'),
       h('div', { class: 'actions' }, h('button', { type: 'button', click: () => $('iacfile').click() }, 'Choose files…')),
       h('div', { id: 'iac-report', 'aria-live': 'polite' }),
+      h('h2', {}, 'Export the canvas'),
+      h('p', { class: 'hint' }, 'Writes the Azure items on the canvas as one template. Passwords and VPN keys are deploy-time parameters.'),
+      h('div', { class: 'row' }, [h('label', { for: 'iac-x-rg' }, 'Resource group'), h('input', { id: 'iac-x-rg', type: 'text', value: 'rg-pocket-cloud', autocomplete: 'off' })]),
+      h('div', { class: 'row' }, [h('label', { for: 'iac-x-loc' }, 'Location (blank = region of the first VNet)'), h('input', { id: 'iac-x-loc', type: 'text', autocomplete: 'off' })]),
+      h('div', { class: 'actions' }, h('button', { type: 'button', id: 'iac-export', click: exportCanvas }, 'Export canvas')),
+      h('div', { id: 'iac-export-report', 'aria-live': 'polite' }),
       h('h2', {}, 'Create a resource'),
       h('div', { class: 'row' }, [h('label', { for: 'iac-res' }, 'Resource'), pick]),
       h('div', { id: 'iac-form' }),
@@ -644,6 +661,7 @@
   // ---------- wiring ----------
   drawIac();
   $('importIac').addEventListener('click', () => { tab = 'iac'; setTab(); $('iacfile').click(); });
+  $('exportIac').addEventListener('click', () => { tab = 'iac'; setTab(); exportCanvas(); $('iac-export-report').scrollIntoView({ block: 'nearest' }); });
   $('iacfile').addEventListener('change', async e => {
     const files = [...e.target.files];
     e.target.value = '';

@@ -301,6 +301,7 @@ test('canvas: backend order of an Application Gateway is the same from every for
   const rule = (f, file) => M.importFiles([{ name: file, text: code[f] }], topo, E).items.find(i => i.type === 'appgw').rules[0].backends;
   assert.equal(rule('Terraform', 'main.tf'), rule('ARM', 'x.json'), 'Terraform vs ARM');
   assert.equal(rule('Bicep', 'main.bicep'), rule('ARM', 'x.json'), 'Bicep vs ARM');
-  // azurerm keeps ip_addresses and fqdns in two lists, so every format uses IPs first, then host names
-  assert.equal(rule('ARM', 'x.json'), '10.0.1.4, a.contoso.com');
+  // azurerm keeps ip_addresses and fqdns in two lists, so every format uses IPs first, then host names.
+  // 10.0.1.4 is vm-app on the canvas, so the import writes the VM name, as on a hand-made canvas.
+  assert.equal(rule('ARM', 'x.json'), 'vm-app, a.contoso.com');
 });
