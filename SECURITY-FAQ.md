@@ -1,6 +1,6 @@
 # Pocket Cloud: Security FAQ
 
-> NOTE: This document uses ASD-STE100 Simplified Technical English. It gives short answers. The [README.md](README.md) security section has the full tables of controls, with the file and function of each control. [DESIGN.md](DESIGN.md) tells why the project is built as it is.
+> NOTE: This document uses ASD-STE100 Simplified Technical English. It gives short answers. The [README.md](README.md) security section has the full tables of controls, with the file and function of each control. [DESIGN.md](DESIGN.md) tells why the project is built as it is. [REBUILD.md](REBUILD.md) is a brief to build it again from zero.
 
 ## Accounts, passwords and network
 

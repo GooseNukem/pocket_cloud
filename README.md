@@ -1,6 +1,6 @@
 # Pocket Cloud: Overview
 
-> NOTE: This document uses ASD-STE100 Simplified Technical English. See also [DESIGN.md](DESIGN.md) (why each part was chosen) and [SECURITY-FAQ.md](SECURITY-FAQ.md) (the security controls as short answers).
+> NOTE: This document uses ASD-STE100 Simplified Technical English. See also [DESIGN.md](DESIGN.md) (why each part was chosen) and [SECURITY-FAQ.md](SECURITY-FAQ.md) (short answers on security). [REBUILD.md](REBUILD.md) is a brief to build the project again.
 
 ## 1. Purpose
 

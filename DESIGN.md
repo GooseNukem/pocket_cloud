@@ -1,6 +1,6 @@
 # Pocket Cloud: Design decisions
 
-> NOTE: This document uses ASD-STE100 Simplified Technical English. See also [README.md](README.md) and [SECURITY-FAQ.md](SECURITY-FAQ.md).
+> NOTE: This document uses ASD-STE100 Simplified Technical English. See also [README.md](README.md), [SECURITY-FAQ.md](SECURITY-FAQ.md) and [REBUILD.md](REBUILD.md).
 
 This file tells why each main part of Pocket Cloud is as it is. Each decision has the choice, the other options, the reason, and the cost. When a later change adds or changes a part, add a new decision. Do not rewrite the reasons of old decisions.
 
